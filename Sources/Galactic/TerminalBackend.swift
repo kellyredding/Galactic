@@ -277,6 +277,21 @@ public protocol TerminalBackend: AnyObject {
     /// the spurious focus event as a semantic signal.
     var suppressFocusEvents: Bool { get set }
 
+    /// Refuse the person's input while true: keys, paste, dictation,
+    /// input-method composition and mouse reporting. A bare Escape still
+    /// reaches the child, so a running agent can always be interrupted.
+    ///
+    /// Only the person's input. `send(text:asPaste:)`, `send(bytes:)` and
+    /// everything built on them still write, which is what lets a host keep
+    /// delivering its own prompts to a terminal nobody can type into.
+    var isUserInputLocked: Bool { get set }
+
+    /// Drop a bare Escape pressed again before the child's double-Escape
+    /// window closes, and every held-down repeat, so the agent never sees the
+    /// double press. Claude Code opens its rewind picker on one. Independent
+    /// of `isUserInputLocked`.
+    var blocksDoubleEscape: Bool { get set }
+
     /// Inject text into the terminal as if it had arrived
     /// from the PTY. Used for cleanup escape sequences during
     /// internal pane handoffs (e.g. mode-1004 disable, screen

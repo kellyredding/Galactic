@@ -672,13 +672,25 @@ public final class TerminalHostView: NSView {
     /// each host's monitor to its own pane, and what makes it inert while a
     /// scrollback is open — the web view holds focus then, so the keys reach
     /// the page instead of the process, and no interrupt is recorded.
+    ///
+    /// Key releases are dropped here while the pane's input is locked, apart
+    /// from Escape's. The engine reports releases to a child that asked for
+    /// them, and its `keyUp` is closed to overriding from this package; a
+    /// release is never a menu key equivalent, so dropping one in a monitor
+    /// costs nothing the way dropping a key press would.
     private func setupKeyEventMonitor() {
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: .keyDown
+            matching: [.keyDown, .keyUp]
         ) { [weak self] event in
             guard let self else { return event }
             guard self.window?.firstResponder === self.pane.view else {
                 return event
+            }
+
+            if event.type == .keyUp {
+                let refused = self.pane.isUserInputLocked
+                    && !TurnInterrupt.isBareEscape(event)
+                return refused ? nil : event
             }
 
             // Deliberately not consumed: Esc still has to reach the terminal,
@@ -689,7 +701,9 @@ public final class TerminalHostView: NSView {
             // asking for something else entirely.
             let controlOnly = event.modifierFlags
                 .intersection([.control, .option, .command]) == .control
-            guard controlOnly else { return event }
+            guard controlOnly, !self.pane.isUserInputLocked else {
+                return event
+            }
 
             switch event.keyCode {
             case 123:  // Left arrow → start of line, as Ctrl-A
@@ -886,9 +900,9 @@ public final class TerminalHostView: NSView {
 
     /// Drops are accepted only while the hosted pane belongs to the selected
     /// session and is willing to take them — for a session pane, while the
-    /// session behind it is running.
+    /// session behind it is running — and only while its input is not locked.
     private var canAcceptDrop: Bool {
-        isActiveSession && pane.acceptsFileDrops
+        isActiveSession && pane.acceptsFileDrops && !pane.isUserInputLocked
     }
 
     /// Register for file drops only while accepting, and unregister otherwise,

@@ -49,6 +49,14 @@ public protocol TerminalPane: AnyObject {
     /// gets written into a terminal that cannot yet receive it.
     var acceptsFileDrops: Bool { get }
 
+    /// Whether the person's input to this pane is refused right now.
+    ///
+    /// The host's own keystroke translations and file drops read this, since
+    /// they write to the pane on the person's behalf. A pane whose backend
+    /// holds the lock answers from it; an adapter pane answers from whatever
+    /// decides the lock. Defaults to false.
+    var isUserInputLocked: Bool { get }
+
     /// Called when the underlying process terminates with
     /// an exit code. Owning container (e.g.
     /// `TerminalTabSplitView`) uses this to tear down.
@@ -201,4 +209,8 @@ public protocol TerminalPane: AnyObject {
     /// (no-op in scrollback or when parked). Fired on focus-class events as a
     /// friendly re-pin. Forwards to `TerminalBackend.reassertFollowIfIntended()`.
     func reassertFollowIfIntended()
+}
+
+public extension TerminalPane {
+    var isUserInputLocked: Bool { false }
 }

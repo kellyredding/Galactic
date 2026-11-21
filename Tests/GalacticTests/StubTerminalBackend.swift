@@ -68,6 +68,8 @@ final class StubBackend: TerminalBackend {
     var font: NSFont { .monospacedSystemFont(ofSize: 12, weight: .regular) }
     var cellHeight: CGFloat { 12 }
     var suppressFocusEvents: Bool = false
+    var isUserInputLocked: Bool = false
+    var blocksDoubleEscape: Bool = false
     var onProcessTerminated: ((Int32) -> Void)?
     var onBell: (() -> Void)?
     var onScrollUp: ((NSEvent) -> Bool)?

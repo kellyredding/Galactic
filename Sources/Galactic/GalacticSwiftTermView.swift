@@ -189,6 +189,7 @@ class GalacticSwiftTermView: LocalProcessTerminalView {
     /// `yDisp` to `yBase` natively. No timer, no race — which is why the 0.1s
     /// one-shot and the bounded watchdog this method used to arm are gone.
     override func paste(_ sender: Any) {
+        guard !isUserInputLocked else { return }
         super.paste(sender)
         terminal?.scrolledUpByUser = false
         reassertFollowIfIntended()
@@ -421,6 +422,7 @@ class GalacticSwiftTermView: LocalProcessTerminalView {
     /// yanking a reader who paged up or is parked in scrollback. The drift
     /// guard keeps it free when already pinned.
     public override func keyDown(with event: NSEvent) {
+        guard admitsKeyDown(event) else { return }
         let wasScrolledUp = terminal?.scrolledUpByUser ?? false
         super.keyDown(with: event)
         guard let t = terminal, !t.scrolledUpByUser, !wasScrolledUp else { return }
@@ -428,6 +430,79 @@ class GalacticSwiftTermView: LocalProcessTerminalView {
         if buf.yDisp < buf.yBase {
             snapToLiveBottom()
         }
+    }
+
+    // MARK: - Input lock
+
+    /// Refuses the person's input while true: keys, paste, dictation and the
+    /// emoji palette, and input-method composition. A bare Escape still
+    /// passes, so a running turn can always be interrupted. Text written in
+    /// code (`send`) is not the person's and is unaffected.
+    ///
+    /// Gated here, at the view's own entry points, rather than in a key
+    /// monitor: a monitor runs ahead of menu key equivalents, and dictation,
+    /// the emoji palette and Edit ▸ Paste never pass through one.
+    var isUserInputLocked = false {
+        didSet {
+            guard isUserInputLocked != oldValue else { return }
+            if isUserInputLocked {
+                mouseReportingBeforeLock = allowMouseReporting
+                allowMouseReporting = false
+                // A composition started before the lock would otherwise
+                // commit through insertText after it.
+                inputContext?.discardMarkedText()
+                unmarkText()
+            } else {
+                allowMouseReporting = mouseReportingBeforeLock
+            }
+        }
+    }
+
+    private var mouseReportingBeforeLock = true
+
+    /// Drops a bare Escape that follows the last one let through by less than
+    /// `doubleEscapeWindow`, and every held-down repeat, so the agent never
+    /// sees the double press that opens Claude Code's rewind picker. Applies
+    /// whether or not input is locked.
+    var blocksDoubleEscape = false
+
+    var doubleEscapeWindow = GalacticSwiftTermView.defaultDoubleEscapeWindow
+
+    /// INFERRED placeholder: Claude Code does not document its double-Escape
+    /// window, and this has not been measured yet.
+    static let defaultDoubleEscapeWindow: TimeInterval = 0.8
+
+    /// When the last bare Escape was let through, on the event clock.
+    private var lastAdmittedEscape: TimeInterval?
+
+    /// Whether a key press reaches the terminal at all.
+    func admitsKeyDown(_ event: NSEvent) -> Bool {
+        let bareEscape = TurnInterrupt.isBareEscape(event)
+        if isUserInputLocked && !bareEscape { return false }
+        guard bareEscape, blocksDoubleEscape else { return true }
+        if event.isARepeat { return false }
+        if let last = lastAdmittedEscape,
+           event.timestamp - last < doubleEscapeWindow {
+            return false
+        }
+        lastAdmittedEscape = event.timestamp
+        return true
+    }
+
+    public override func insertText(
+        _ string: Any, replacementRange: NSRange
+    ) {
+        guard !isUserInputLocked else { return }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    public override func setMarkedText(
+        _ string: Any, selectedRange: NSRange, replacementRange: NSRange
+    ) {
+        guard !isUserInputLocked else { return }
+        super.setMarkedText(
+            string, selectedRange: selectedRange,
+            replacementRange: replacementRange)
     }
 
 }

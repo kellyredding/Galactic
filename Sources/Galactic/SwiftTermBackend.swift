@@ -411,6 +411,16 @@ final class SwiftTermBackend: NSObject, TerminalBackend,
         set { terminalView.suppressFocusEvents = newValue }
     }
 
+    var isUserInputLocked: Bool {
+        get { terminalView.isUserInputLocked }
+        set { terminalView.isUserInputLocked = newValue }
+    }
+
+    var blocksDoubleEscape: Bool {
+        get { terminalView.blocksDoubleEscape }
+        set { terminalView.blocksDoubleEscape = newValue }
+    }
+
     func feed(text: String) {
         terminalView.feed(text: text)
     }

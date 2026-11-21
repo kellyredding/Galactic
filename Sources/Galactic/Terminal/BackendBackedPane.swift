@@ -100,6 +100,8 @@ public extension BackendBackedPane {
 
     var acceptsFileDrops: Bool { isRunning }
 
+    var isUserInputLocked: Bool { backend.isUserInputLocked }
+
     // MARK: - Zoom
 
     var fontSizeBounds: TerminalFontSizeBounds { .standard }
