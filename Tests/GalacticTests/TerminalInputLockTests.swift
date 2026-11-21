@@ -205,6 +205,56 @@ final class TerminalInputLockTests: XCTestCase {
         XCTAssertTrue(view.admitsKeyDown(controlC()))
     }
 
+    /// Control-[ is the Escape byte to a terminal, so it counts toward the
+    /// window like the Escape key does.
+    func testControlBracketInsideTheWindowIsDropped() {
+        let view = makeView()
+        view.blocksDoubleEscape = true
+        view.doubleEscapeWindow = 0.5
+
+        XCTAssertTrue(view.admitsKeyDown(escape(at: 10.0)))
+        XCTAssertFalse(
+            view.admitsKeyDown(
+                key("[", keyCode: 33, modifiers: .control, at: 10.2)))
+    }
+
+    func testAModifiedEscapeInsideTheWindowIsDropped() {
+        let view = makeView()
+        view.blocksDoubleEscape = true
+        view.doubleEscapeWindow = 0.5
+
+        XCTAssertTrue(view.admitsKeyDown(escape(at: 10.0)))
+        XCTAssertFalse(
+            view.admitsKeyDown(
+                key("\u{1b}", keyCode: Keystroke.Key.esc, modifiers: .shift,
+                    at: 10.2)))
+    }
+
+    /// With Option as Meta one Option-Escape writes two Escapes.
+    func testOptionEscapeIsDroppedWhileBlocking() {
+        let view = makeView()
+        view.blocksDoubleEscape = true
+        let optionEscape = key(
+            "\u{1b}", keyCode: Keystroke.Key.esc, modifiers: .option, at: 10.0)
+
+        XCTAssertFalse(view.admitsKeyDown(optionEscape))
+
+        view.blocksDoubleEscape = false
+        XCTAssertTrue(view.admitsKeyDown(optionEscape), "precondition: passes when not blocking")
+    }
+
+    /// The host's monitor asks before the view decides; asking must not spend
+    /// the window, or the press it asked about would be dropped.
+    func testAskingWhetherAnEscapeWouldBeAdmittedRecordsNothing() {
+        let view = makeView()
+        view.blocksDoubleEscape = true
+        view.doubleEscapeWindow = 0.5
+
+        XCTAssertTrue(view.wouldAdmitKeyDown(escape(at: 10.0)))
+        XCTAssertTrue(view.admitsKeyDown(escape(at: 10.0)))
+        XCTAssertFalse(view.wouldAdmitKeyDown(escape(at: 10.2)))
+    }
+
     /// End to end through `keyDown`, locked: one Escape interrupts, the
     /// double press never arrives.
     func testWhileLockedOnlyTheFirstOfTwoQuickEscapesIsWritten() {

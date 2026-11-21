@@ -677,10 +677,18 @@ public final class TerminalHostView: NSView {
     /// from Escape's. The engine reports releases to a child that asked for
     /// them, and its `keyUp` is closed to overriding from this package; a
     /// release is never a menu key equivalent, so dropping one in a monitor
-    /// costs nothing the way dropping a key press would.
+    /// costs nothing the way dropping a key press would. Modifier changes are
+    /// dropped the same way while locked, but only when the child asked for
+    /// every key to be reported, since only then does one write anything; the
+    /// cost is Command-hover link previews pausing in that mode.
+    /// This package's own terminal view, when the pane is backed by one.
+    private var terminalView: GalacticSwiftTermView? {
+        pane.view as? GalacticSwiftTermView
+    }
+
     private func setupKeyEventMonitor() {
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.keyDown, .keyUp]
+            matching: [.keyDown, .keyUp, .flagsChanged]
         ) { [weak self] event in
             guard let self else { return event }
             guard self.window?.firstResponder === self.pane.view else {
@@ -693,9 +701,19 @@ public final class TerminalHostView: NSView {
                 return refused ? nil : event
             }
 
+            if event.type == .flagsChanged {
+                let refused = self.pane.isUserInputLocked
+                    && self.terminalView?.terminal?.keyboardEnhancementFlags
+                        .contains(.reportAllKeys) == true
+                return refused ? nil : event
+            }
+
             // Deliberately not consumed: Esc still has to reach the terminal,
-            // since aborting the stream is the far end's own job.
-            self.turnInterrupt.recordIfInterrupting(event)
+            // since aborting the stream is the far end's own job. Only an Esc
+            // the view will admit is recorded: one it drops stops nothing.
+            if self.terminalView?.wouldAdmitKeyDown(event) ?? true {
+                self.turnInterrupt.recordIfInterrupting(event)
+            }
 
             // Control alone. Option or Command in the mix means the user is
             // asking for something else entirely.

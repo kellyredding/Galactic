@@ -448,8 +448,8 @@ class GalacticSwiftTermView: LocalProcessTerminalView {
             if isUserInputLocked {
                 mouseReportingBeforeLock = allowMouseReporting
                 allowMouseReporting = false
-                // A composition started before the lock would otherwise
-                // commit through insertText after it.
+                // A composition left open across the lock would commit its
+                // text the moment the lock lifts.
                 inputContext?.discardMarkedText()
                 unmarkText()
             } else {
@@ -460,33 +460,72 @@ class GalacticSwiftTermView: LocalProcessTerminalView {
 
     private var mouseReportingBeforeLock = true
 
-    /// Drops a bare Escape that follows the last one let through by less than
-    /// `doubleEscapeWindow`, and every held-down repeat, so the agent never
-    /// sees the double press that opens Claude Code's rewind picker. Applies
-    /// whether or not input is locked.
+    /// Drops any key press that sends an Escape byte within
+    /// `doubleEscapeWindow` of the last one let through, every held-down
+    /// repeat, and Option-Escape, so the person's keyboard cannot produce the
+    /// double press that opens Claude Code's rewind picker. Escapes written in
+    /// code are not counted. Applies whether or not input is locked.
     var blocksDoubleEscape = false
 
     var doubleEscapeWindow = GalacticSwiftTermView.defaultDoubleEscapeWindow
 
     /// MEASURED (Claude Code 2.1.330): a second Escape opened rewind at 790 ms
-    /// and never at 800 ms, so a second's margin covers the boundary.
+    /// and never at 800 ms. A full second is a margin chosen above that edge.
     static let defaultDoubleEscapeWindow: TimeInterval = 1.0
 
-    /// When the last bare Escape was let through, on the event clock.
+    /// When the last Escape-sending press was let through, on the event clock.
     private var lastAdmittedEscape: TimeInterval?
 
-    /// Whether a key press reaches the terminal at all.
+    /// Whether a key press reaches the terminal at all, recording an admitted
+    /// Escape against the double-Escape window.
     func admitsKeyDown(_ event: NSEvent) -> Bool {
-        let bareEscape = TurnInterrupt.isBareEscape(event)
-        if isUserInputLocked && !bareEscape { return false }
-        guard bareEscape, blocksDoubleEscape else { return true }
-        if event.isARepeat { return false }
+        guard wouldAdmitKeyDown(event) else { return false }
+        if blocksDoubleEscape, Self.sendsEscape(event) {
+            lastAdmittedEscape = event.timestamp
+        }
+        return true
+    }
+
+    /// The same decision as `admitsKeyDown`, recording nothing. The host's key
+    /// monitor runs before the view takes the key and asks this first, so it
+    /// never records an interrupt for an Escape the view is about to drop.
+    func wouldAdmitKeyDown(_ event: NSEvent) -> Bool {
+        if isUserInputLocked && !TurnInterrupt.isBareEscape(event) {
+            return false
+        }
+        guard blocksDoubleEscape, Self.sendsEscape(event) else { return true }
+        if event.isARepeat || sendsTwoEscapes(event) { return false }
         if let last = lastAdmittedEscape,
            event.timestamp - last < doubleEscapeWindow {
             return false
         }
-        lastAdmittedEscape = event.timestamp
         return true
+    }
+
+    /// The Escape key with any modifiers, and Control-[, which a terminal
+    /// sends as the same byte.
+    static func sendsEscape(_ event: NSEvent) -> Bool {
+        if event.keyCode == Keystroke.Key.esc { return true }
+        return event.modifierFlags.contains(.control)
+            && event.charactersIgnoringModifiers == "["
+    }
+
+    /// Option-Escape with Option as Meta: the engine writes an Escape ahead of
+    /// the key's own, so one press is already a double Escape.
+    private func sendsTwoEscapes(_ event: NSEvent) -> Bool {
+        optionAsMetaKey
+            && event.keyCode == Keystroke.Key.esc
+            && event.modifierFlags.contains(.option)
+    }
+
+    /// Motion reports ignore `allowMouseReporting` in the engine, so a locked
+    /// view skips them here. Hover link tracking pauses with them, and only
+    /// while the child has asked for motion.
+    public override func mouseMoved(with event: NSEvent) {
+        if isUserInputLocked, terminal?.mouseMode.sendMotionEvent() == true {
+            return
+        }
+        super.mouseMoved(with: event)
     }
 
     public override func insertText(
