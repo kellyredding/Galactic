@@ -468,9 +468,9 @@ class GalacticSwiftTermView: LocalProcessTerminalView {
 
     var doubleEscapeWindow = GalacticSwiftTermView.defaultDoubleEscapeWindow
 
-    /// INFERRED placeholder: Claude Code does not document its double-Escape
-    /// window, and this has not been measured yet.
-    static let defaultDoubleEscapeWindow: TimeInterval = 0.8
+    /// MEASURED (Claude Code 2.1.330): a second Escape opened rewind at 790 ms
+    /// and never at 800 ms, so a second's margin covers the boundary.
+    static let defaultDoubleEscapeWindow: TimeInterval = 1.0
 
     /// When the last bare Escape was let through, on the event clock.
     private var lastAdmittedEscape: TimeInterval?
