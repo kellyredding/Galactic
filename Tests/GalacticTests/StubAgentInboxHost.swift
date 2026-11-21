@@ -15,6 +15,8 @@ final class StubAgentInboxHost: AgentInboxHost {
 
     var sendBlockReason: String?
 
+    var manualSendRefusal: String?
+
     /// Every unit handed over, in order, including repeats.
     private(set) var delivered: [AgentInboxUnit] = []
 

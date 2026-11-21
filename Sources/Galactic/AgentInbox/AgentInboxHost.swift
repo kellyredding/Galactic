@@ -46,6 +46,15 @@ public protocol AgentInboxHost: AnyObject {
     /// whatever the cause.
     var sendBlockReason: String? { get }
 
+    /// Why the reader may not send a message by hand at all right now, worded
+    /// for them, or nil when they may.
+    ///
+    /// Separate from `canSendNow`, which is about whether the agent can read:
+    /// this is about whether the reader is the one who gets to decide, as when
+    /// something else is driving the agent and owns its queue. Automatic
+    /// delivery is unaffected.
+    var manualSendRefusal: String? { get }
+
     /// Deliver one unit and report whether the agent took it.
     ///
     /// `accepted` reports what the host observed, not what it hopes: false
@@ -73,6 +82,8 @@ public protocol AgentInboxHost: AnyObject {
 
 extension AgentInboxHost {
     public var sendBlockReason: String? { nil }
+
+    public var manualSendRefusal: String? { nil }
 
     public var canReleaseBlock: Bool { false }
 

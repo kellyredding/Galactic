@@ -284,6 +284,7 @@ private struct AgentInboxList: View {
                     onCopy: { copy(entry) },
                     onTogglePause: { togglePause(entry) },
                     onSendNow: { sendNow(entry) },
+                    sendNowRefusal: consumer?.manualSendRefusal,
                     onDelete: { confirmDelete(entry) })
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets())
@@ -357,7 +358,7 @@ private struct AgentInboxList: View {
                 var refusal = Notice(
                     text: "Not sent — \(why). It is still waiting here.",
                     tint: .orange)
-                if consumer.canReleaseBlock {
+                if consumer.manualSendRefusal == nil, consumer.canReleaseBlock {
                     refusal.actionTitle = "Mark Ready and Send"
                     refusal.action = { releaseBlock(consumer) }
                 }
@@ -428,6 +429,8 @@ private struct AgentInboxRow: View {
     let onCopy: () -> Void
     let onTogglePause: () -> Void
     let onSendNow: () -> Void
+    /// Why sending by hand is not the reader's to do, when it is not.
+    let sendNowRefusal: String?
     let onDelete: () -> Void
 
     @State private var isHovering = false
@@ -510,7 +513,8 @@ private struct AgentInboxRow: View {
                 action: onCopy)
             AgentInboxGlyphButton(
                 systemName: "paperplane",
-                help: "Send this message now",
+                help: sendNowRefusal ?? "Send this message now",
+                isEnabled: sendNowRefusal == nil,
                 action: onSendNow)
             AgentInboxGlyphButton(
                 systemName: entry.state == .paused ? "play.fill" : "pause.fill",
@@ -573,6 +577,7 @@ private struct AgentInboxRow: View {
 private struct AgentInboxGlyphButton: View {
     let systemName: String
     let help: String
+    var isEnabled = true
     let action: () -> Void
 
     @State private var isHovering = false
@@ -581,19 +586,21 @@ private struct AgentInboxGlyphButton: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 12))
-                .foregroundStyle(.primary)
+                .foregroundStyle(isEnabled ? .primary : .tertiary)
                 .frame(width: 22, height: 22)
                 .background(
                     Circle().fill(
-                        Color.primary.opacity(isHovering ? 0.12 : 0))
+                        Color.primary.opacity(
+                            isHovering && isEnabled ? 0.12 : 0))
                 )
         }
         .buttonStyle(.plain)
+        .disabled(!isEnabled)
         .help(help)
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .onHover { inside in
             isHovering = inside
-            if inside {
+            if inside && isEnabled {
                 NSCursor.pointingHand.set()
             } else {
                 NSCursor.arrow.set()

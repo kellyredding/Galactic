@@ -58,6 +58,9 @@ public final class AgentInboxConsumer {
         !inFlight && host?.canSendNow == true
     }
 
+    /// Why the reader may not send by hand at all, from the host, or nil.
+    public var manualSendRefusal: String? { host?.manualSendRefusal }
+
     /// What became of a send the reader asked for by hand.
     ///
     /// `refused` and `unconfirmed` are kept apart because the honest thing to
@@ -87,6 +90,12 @@ public final class AgentInboxConsumer {
         id: UUID,
         outcome: @escaping (ManualSendOutcome) -> Void
     ) {
+        // Ahead of every other check: a reader who may not send is told so,
+        // not that the agent is busy.
+        if let refusal = manualSendRefusal {
+            outcome(.refused(reason: refusal))
+            return
+        }
         guard !inFlight,
             let host,
             host.canSendNow,

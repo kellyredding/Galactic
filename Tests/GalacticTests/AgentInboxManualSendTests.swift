@@ -211,6 +211,41 @@ final class AgentInboxManualSendTests: XCTestCase {
         XCTAssertEqual(reported, .refused(reason: nil))
     }
 
+    /// A reader who may not send is refused even with an agent ready to read,
+    /// and told why.
+    func testItRefusesWhenTheHostSaysTheReaderMayNotSend() {
+        let inbox = AgentInbox()
+        let host = StubAgentInboxHost()
+        host.autoReport = true
+        host.manualSendRefusal = "Locked by Atlas lead"
+        let consumer = AgentInboxConsumer(inbox: inbox, host: host)
+        let waiting = entry("message")
+        inbox.enqueue(waiting)
+
+        var reported: AgentInboxConsumer.ManualSendOutcome?
+        consumer.sendNow(id: waiting.id) { reported = $0 }
+
+        XCTAssertEqual(reported, .refused(reason: "Locked by Atlas lead"))
+        XCTAssertTrue(host.delivered.isEmpty, "nothing was written")
+        XCTAssertEqual(consumer.manualSendRefusal, "Locked by Atlas lead")
+    }
+
+    /// The refusal is the reader's alone: whoever drives the agent still has
+    /// its queue drained.
+    func testARefusedReaderDoesNotStopAutomaticDelivery() {
+        let inbox = AgentInbox()
+        let host = StubAgentInboxHost()
+        host.autoReport = true
+        host.manualSendRefusal = "Locked by Atlas lead"
+        let consumer = AgentInboxConsumer(inbox: inbox, host: host)
+        inbox.enqueue(entry("from the driver"))
+
+        consumer.wake()
+
+        XCTAssertEqual(host.delivered.map(\.body), ["from the driver"])
+        XCTAssertTrue(inbox.isEmpty)
+    }
+
     func testItRefusesWhileTheDrainIsAlreadyHoldingAUnit() {
         let inbox = AgentInbox()
         let host = StubAgentInboxHost()
