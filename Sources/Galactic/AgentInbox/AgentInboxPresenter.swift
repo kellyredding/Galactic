@@ -61,6 +61,17 @@ public final class AgentInboxPresenter: ObservableObject {
     /// about which session is on screen.
     public var consumerProvider: () -> AgentInboxConsumer? = { nil }
 
+    /// Bumped by `manualSendRefusalChanged()` so an open modal re-reads the
+    /// host's `manualSendRefusal`, which is computed and observed by nothing.
+    @Published private(set) var manualSendRevision = 0
+
+    /// Tell an open modal that a host's answer to `manualSendRefusal` may have
+    /// changed, as when a session's lock is taken or released. Cheap and safe
+    /// to call for a session that is not on show.
+    public func manualSendRefusalChanged() {
+        manualSendRevision &+= 1
+    }
+
     /// Set while a confirmation sheet is up, to stand the Escape monitor down.
     ///
     /// An `NSAlert` run as a window-modal sheet still dispatches its key events

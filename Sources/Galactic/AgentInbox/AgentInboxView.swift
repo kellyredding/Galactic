@@ -80,6 +80,7 @@ public struct AgentInboxView: View {
             if let inbox = presenter.inbox {
                 AgentInboxHeaderControls(
                     inbox: inbox,
+                    manualRefusal: manualRefusal,
                     onEmpty: { confirmEmpty(inbox) })
             }
             Text("esc")
@@ -102,6 +103,7 @@ public struct AgentInboxView: View {
                 inbox: inbox,
                 consumer: presenter.consumer,
                 presenter: presenter,
+                manualRefusal: manualRefusal,
                 maxHeight: Self.listMaxHeight)
         } else {
             // Distinct from an empty queue, and worth the separate wording. A
@@ -113,6 +115,13 @@ public struct AgentInboxView: View {
                 detail: "Messages composed now will wait here until one starts."
             )
         }
+    }
+
+    /// Why the reader may not edit or send what is waiting, read fresh on every
+    /// redraw. Naming the revision makes a host's change notice redraw this.
+    private var manualRefusal: String? {
+        _ = presenter.manualSendRevision
+        return presenter.consumer?.manualSendRefusal
     }
 
     private func confirmEmpty(_ inbox: AgentInbox) {
@@ -191,6 +200,7 @@ private enum AgentInboxConfirm {
 /// The count and the empty-everything button, observing the queue directly.
 private struct AgentInboxHeaderControls: View {
     @ObservedObject var inbox: AgentInbox
+    let manualRefusal: String?
     let onEmpty: () -> Void
 
     var body: some View {
@@ -201,7 +211,8 @@ private struct AgentInboxHeaderControls: View {
                 .foregroundStyle(.secondary)
             AgentInboxGlyphButton(
                 systemName: "trash",
-                help: "Discard everything waiting",
+                help: manualRefusal ?? "Discard everything waiting",
+                isEnabled: manualRefusal == nil,
                 action: onEmpty)
         }
     }
@@ -214,6 +225,10 @@ private struct AgentInboxList: View {
     @ObservedObject var inbox: AgentInbox
     let consumer: AgentInboxConsumer?
     let presenter: AgentInboxPresenter
+    /// Why the queue is not the reader's to edit or send, when it is not:
+    /// something else is driving the agent and owns what it is sent. A held
+    /// message stays held, since letting it go would deliver it.
+    let manualRefusal: String?
     let maxHeight: CGFloat
 
     @State private var notice: Notice?
@@ -284,13 +299,15 @@ private struct AgentInboxList: View {
                     onCopy: { copy(entry) },
                     onTogglePause: { togglePause(entry) },
                     onSendNow: { sendNow(entry) },
-                    sendNowRefusal: consumer?.manualSendRefusal,
+                    manualRefusal: manualRefusal,
                     onDelete: { confirmDelete(entry) })
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                    .moveDisabled(manualRefusal != nil)
             }
             .onMove { source, destination in
+                guard manualRefusal == nil else { return }
                 inbox.move(fromOffsets: source, toOffset: destination)
             }
         }
@@ -319,6 +336,7 @@ private struct AgentInboxList: View {
     // MARK: Actions
 
     private func togglePause(_ entry: AgentInboxEntry) {
+        guard manualRefusal == nil else { return }
         inbox.setState(entry.state == .paused ? .ready : .paused, for: entry.id)
     }
 
@@ -411,6 +429,7 @@ private struct AgentInboxList: View {
     }
 
     private func confirmDelete(_ entry: AgentInboxEntry) {
+        guard manualRefusal == nil else { return }
         AgentInboxConfirm.run(
             presenter: presenter,
             message: "Discard this message?",
@@ -429,8 +448,9 @@ private struct AgentInboxRow: View {
     let onCopy: () -> Void
     let onTogglePause: () -> Void
     let onSendNow: () -> Void
-    /// Why sending by hand is not the reader's to do, when it is not.
-    let sendNowRefusal: String?
+    /// Why sending, holding and discarding are not the reader's to do, when
+    /// they are not.
+    let manualRefusal: String?
     let onDelete: () -> Void
 
     @State private var isHovering = false
@@ -513,17 +533,19 @@ private struct AgentInboxRow: View {
                 action: onCopy)
             AgentInboxGlyphButton(
                 systemName: "paperplane",
-                help: sendNowRefusal ?? "Send this message now",
-                isEnabled: sendNowRefusal == nil,
+                help: manualRefusal ?? "Send this message now",
+                isEnabled: manualRefusal == nil,
                 action: onSendNow)
             AgentInboxGlyphButton(
                 systemName: entry.state == .paused ? "play.fill" : "pause.fill",
-                help: entry.state == .paused
-                    ? "Let this message go again" : "Hold this message back",
+                help: manualRefusal ?? (entry.state == .paused
+                    ? "Let this message go again" : "Hold this message back"),
+                isEnabled: manualRefusal == nil,
                 action: onTogglePause)
             AgentInboxGlyphButton(
                 systemName: "trash",
-                help: "Discard this message",
+                help: manualRefusal ?? "Discard this message",
+                isEnabled: manualRefusal == nil,
                 action: onDelete)
         }
         // A scrim, so the controls stay legible over a message preview that

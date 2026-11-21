@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 
 @testable import Galactic
@@ -39,6 +40,19 @@ final class AgentInboxPresenterTests: XCTestCase {
 
         presenter.toggle()
         XCTAssertFalse(presenter.isPresented)
+    }
+
+    /// A host's lock changing has to reach an open modal, which otherwise has
+    /// nothing telling it the refusal it read is stale.
+    func testAManualSendRefusalChangeRepublishes() {
+        let presenter = AgentInboxPresenter()
+        var published = 0
+        let watch = presenter.objectWillChange.sink { published += 1 }
+        defer { watch.cancel() }
+
+        presenter.manualSendRefusalChanged()
+
+        XCTAssertEqual(published, 1)
     }
 
     func testDismissingAClosedModalIsHarmless() {
