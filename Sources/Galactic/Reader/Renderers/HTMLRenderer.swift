@@ -264,18 +264,16 @@ public enum HTMLRenderer {
             \(ReaderDocument.cardScriptTags(.full))
             """
 
-            if let headEnd = html.range(
-                of: "</head>",
-                options: .caseInsensitive
+            if let headEnd = closingTag(
+                "</head>", in: html, last: false
             ) {
                 html.insert(
                     contentsOf: styleBlock,
                     at: headEnd.lowerBound
                 )
             }
-            if let bodyEnd = html.range(
-                of: "</body>",
-                options: .caseInsensitive
+            if let bodyEnd = closingTag(
+                "</body>", in: html, last: true
             ) {
                 html.insert(
                     contentsOf: scriptBlock,
@@ -298,6 +296,45 @@ public enum HTMLRenderer {
             """,
             scriptsBeforeCards: blockIndexDOMWalkJS
         )
+    }
+
+    /// Where `tag` occurs outside every `<script>`, first or last. A script
+    /// ends only at `</script`, so a tag inside one is text: splicing into
+    /// DOMPurify's `"</body></html>"` string cut it in half and blanked a page.
+    static func closingTag(
+        _ tag: String,
+        in html: String,
+        last: Bool
+    ) -> Range<String.Index>? {
+        var found: Range<String.Index>?
+        var cursor = html.startIndex
+        while cursor < html.endIndex {
+            let script = html.range(
+                of: "<script",
+                options: .caseInsensitive,
+                range: cursor..<html.endIndex
+            )
+            let outsideEnd = script?.lowerBound ?? html.endIndex
+            var from = cursor
+            while let hit = html.range(
+                of: tag,
+                options: .caseInsensitive,
+                range: from..<outsideEnd
+            ) {
+                if !last { return hit }
+                found = hit
+                from = hit.upperBound
+            }
+            guard let script,
+                  let close = html.range(
+                      of: "</script",
+                      options: .caseInsensitive,
+                      range: script.upperBound..<html.endIndex
+                  )
+            else { break }
+            cursor = close.upperBound
+        }
+        return found
     }
 
     /// Rules adapting the annotation layer to arbitrary host markup.
