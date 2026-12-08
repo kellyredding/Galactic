@@ -57,7 +57,15 @@ public struct ReaderHostView: NSViewRepresentable {
     /// the composer over and advances its own record of which file is on screen.
     public var handOffScroll: ((Double) -> Double)?
 
+    /// Nil loads under `fallbackBaseURL`.
     public var baseURL: URL?
+
+    /// The address a page is loaded under when the host names none.
+    ///
+    /// MEASURED (macOS 26.6): a page loaded with no base is `about:blank`, and
+    /// WebKit's Reload, in the page's own context menu, loads that and blanks
+    /// it. Under an address nothing answers, Reload fails and the page stays.
+    public static let fallbackBaseURL = URL(string: "galactic://reader")!
 
     /// Published back so a host can drive find-in-page and card updates.
     @Binding public var webView: WKWebView?
@@ -166,8 +174,9 @@ public struct ReaderHostView: NSViewRepresentable {
         // A first build can be asked to land somewhere too: a host that mounts
         // its reader in response to the same click that chose the line.
         context.coordinator.pendingScrollJS = landingJS?()
+        context.coordinator.redraw = redraw(context.coordinator)
 
-        view.loadHTMLString(document(), baseURL: baseURL)
+        view.loadHTMLString(document(), baseURL: loadBase)
 
         // Deferred: publishing during a view update mutates state SwiftUI is
         // in the middle of reading.
@@ -181,6 +190,7 @@ public struct ReaderHostView: NSViewRepresentable {
         // replaced since the last pass.
         context.coordinator.onAnnotationMessage = onAnnotationMessage
         context.coordinator.onLinkActivated = onLinkActivated
+        context.coordinator.redraw = redraw(context.coordinator)
 
         // Above the token guard, and that placement is the whole fix. Moving
         // between tabs changes which surface is in front of the user without
@@ -198,7 +208,7 @@ public struct ReaderHostView: NSViewRepresentable {
         let build = annotationInitJS
         let scroll = handOffScroll
         let page = document
-        let base = baseURL
+        let base = loadBase
         let landing = landingJS
 
         // Ask the outgoing page for anything worth keeping, then load inside
@@ -240,6 +250,21 @@ public struct ReaderHostView: NSViewRepresentable {
         (isDark ? NSColor.black : NSColor.white).cgColor
     }
 
+    var loadBase: URL { baseURL ?? Self.fallbackBaseURL }
+
+    /// Draws the current page again into a web view whose page was lost, as a
+    /// first build does: nothing can be rescued from a page that is gone.
+    func redraw(_ coordinator: Coordinator) -> (WKWebView) -> Void {
+        let page = document
+        let build = annotationInitJS
+        let base = loadBase
+        return { [weak coordinator] view in
+            coordinator?.pendingInitJS = build(nil)
+            coordinator?.pendingScrollJS = nil
+            view.loadHTMLString(page(), baseURL: base)
+        }
+    }
+
     /// Asks the outgoing page for its composer state.
     ///
     /// Guarded on the manager existing *and* having blocks: on a first load
@@ -273,5 +298,14 @@ public struct ReaderHostView: NSViewRepresentable {
     /// that lets `updateNSView` tell a rebuild from a routine pass.
     public final class Coordinator: AnnotationCoordinator {
         public var lastToken: AnyHashable?
+
+        /// Set on every pass, so it draws what the host holds now.
+        var redraw: ((WKWebView) -> Void)?
+
+        /// The page's process ended (a crash, or its memory taken back), and
+        /// WebKit leaves the view blank until something loads into it.
+        public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            redraw?(webView)
+        }
     }
 }
