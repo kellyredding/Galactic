@@ -169,15 +169,15 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
                 ]
             )
             let body = NSMutableAttributedString(attributedString: marker)
-            let content = NSMutableAttributedString(
-                attributedString: joinBlocks(item.children.map { visit($0) })
-            )
-            // The item's own paragraph style would otherwise override the
-            // indentation this level just established.
-            content.addAttribute(
-                .paragraphStyle, value: style, range: content.whole
-            )
-            body.append(content)
+            // This level's indent goes on the item's own blocks, whose styles
+            // would otherwise override it, but not on a list nested in the
+            // item, which has already indented itself one level further.
+            let blocks = item.children.map { child -> NSAttributedString in
+                let block = visit(child)
+                return child is ListItemContainer
+                    ? block : paragraphStyled(block, style: style)
+            }
+            body.append(joinBlocks(blocks))
             rendered.append(body)
         }
         return joinBlocks(rendered)
