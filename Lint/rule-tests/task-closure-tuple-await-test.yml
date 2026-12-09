@@ -1,0 +1,35 @@
+id: task-closure-tuple-await
+invalid:
+  - |
+    let pair = await Task.detached { () async -> (Int, Bool) in
+        do { return (42, try await pause()) } catch { return (42, false) }
+    }.value
+  - |
+    group.addTask {
+        do {
+            return (call, .success(try await call.run()))
+        } catch {
+            return (call, .failure(error))
+        }
+    }
+  - |
+    let other = await Task { return (id, await fetch(id)) }.value
+valid:
+  - |
+    let got = await Task.detached { () async -> (Int, Bool) in
+        let ok: Bool
+        do { ok = try await probe() } catch { ok = false }
+        return (42, ok)
+    }.value
+  - |
+    let pair = { () -> (Int, Bool) in
+        do { return (42, try check()) } catch { return (42, false) }
+    }()
+  - |
+    let ok = await Task.detached { () async -> Bool in
+        do { return try await probe() } catch { return false }
+    }.value
+  - |
+    let refused = await Task { return (try? await cli.leadStart("--all")) == nil }.value
+  - |
+    func pair() async -> (Int, Int) { return (1, await fetch(1)) }

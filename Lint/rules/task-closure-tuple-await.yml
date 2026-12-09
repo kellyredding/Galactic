@@ -1,0 +1,29 @@
+# Swift 6.4.2 at -O drops the store of a tuple's first value when a closure
+# returns the tuple built around a throwing await in do/catch
+# (swiftlang/swift#92698); Galaxy's and A Plus's canaries say whether it still
+# does. Await into a let first, then return the tuple.
+id: task-closure-tuple-await
+language: swift
+severity: error
+message: a closure returns a tuple built around an await, which Swift at -O can miscompile (swiftlang/swift#92698)
+note: await into a let first and return the tuple from that, or return a struct
+rule:
+  kind: control_transfer_statement
+  regex: '^return\b'
+  has:
+    field: result
+    kind: tuple_expression
+    all:
+      - has:
+          regex: '^,$'
+      - has:
+          kind: await_expression
+          stopBy: end
+  inside:
+    kind: lambda_literal
+    stopBy:
+      any:
+        - kind: lambda_literal
+        - kind: function_declaration
+        - kind: init_declaration
+        - kind: computed_property

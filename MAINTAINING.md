@@ -17,6 +17,18 @@ Galactic owns three things on behalf of its consumers:
 - The patch story behind that fork: why it exists, what it carries,
   and how to bump it
 
+## Testing
+
+`swift test` is the gate. Besides the package tests, it runs
+ast-grep's rules in `Lint/rules` over every Swift file here: they
+refuse the shapes Swift's optimizer miscompiles
+(swiftlang/swift#92698), which no unoptimized test run shows. So it
+needs ast-grep:
+
+```bash
+brew install ast-grep
+```
+
 ## The dependency chain
 
 ```

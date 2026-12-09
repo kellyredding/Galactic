@@ -1,0 +1,70 @@
+# Swift 6.4.2 at -O drops the store of a var an async closure reassigns on one
+# path and then returns (swiftlang/swift#92698), with or without an await in it;
+# Galaxy's and A Plus's canaries say whether it still does. MEASURED: a
+# synchronous closure and an async func keep it. Compute the value into a let.
+id: task-closure-reassigned-var
+language: swift
+severity: error
+message: a closure returns a var it reassigns, which Swift at -O can miscompile (swiftlang/swift#92698)
+note: build the result as one let (a ternary, or `?? fallback`) and return that
+rule:
+  all:
+    - kind: control_transfer_statement
+    - regex: '^return\b'
+    - has:
+        field: result
+        kind: simple_identifier
+        pattern: $V
+    - inside:
+        kind: lambda_literal
+        stopBy:
+          any:
+            - kind: lambda_literal
+            - kind: function_declaration
+            - kind: init_declaration
+            - kind: computed_property
+        all:
+          - has:
+              stopBy: end
+              kind: property_declaration
+              all:
+                - has:
+                    kind: value_binding_pattern
+                    regex: '^var$'
+                - has:
+                    field: name
+                    has:
+                      kind: simple_identifier
+                      pattern: $V
+          - has:
+              stopBy: end
+              kind: assignment
+              all:
+                - has:
+                    field: operator
+                    regex: '^=$'
+                - has:
+                    field: target
+                    has:
+                      kind: simple_identifier
+                      pattern: $V
+          # Async: declared so, awaiting outside any closure or func of its
+          # own, or handed to a task API, which makes it async unannotated.
+          - any:
+              - has:
+                  field: type
+                  kind: lambda_function_type
+                  regex: '\basync\b'
+              - has:
+                  kind: await_expression
+                  stopBy:
+                    any:
+                      - kind: lambda_literal
+                      - kind: function_declaration
+                      - kind: init_declaration
+                      - kind: computed_property
+              - inside:
+                  kind: call_suffix
+                  inside:
+                    kind: call_expression
+                    regex: '^((try[?!]?|await)\s+)*(Task(\.detached)?|(\w+\.)*addTask(UnlessCancelled)?|with(Throwing)?(Discarding)?TaskGroup)\s*[({]'

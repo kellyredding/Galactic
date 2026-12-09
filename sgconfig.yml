@@ -1,0 +1,4 @@
+ruleDirs:
+  - Lint/rules
+testConfigs:
+  - testDir: Lint/rule-tests

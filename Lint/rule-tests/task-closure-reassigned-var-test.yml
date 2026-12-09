@@ -1,0 +1,85 @@
+id: task-closure-reassigned-var
+invalid:
+  - |
+    let got = await Task.detached { () async -> String in
+        var label = await name(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    let r = await Task.detached {
+        var value: String = await fetch(i)
+        if value.isEmpty {
+            value = "x"
+        }
+        return value
+    }.value
+  - |
+    let got = await Task.detached {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    group.addTask {
+        var label = lookup(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }
+  - |
+    let all = await withTaskGroup(of: String.self) { group in
+        var first = ""
+        for await name in group { first = name }
+        return first
+    }
+valid:
+  - |
+    let r = await Task { () async -> [String] in
+        let h = await f(i)
+        return h.isEmpty ? ["x"] : h
+    }.value
+  - |
+    let got = { () -> String in
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }()
+  - |
+    let labels = items.map { i in
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }
+  - |
+    let got = await Task.detached { () async -> String in
+        var label = await name(i)
+        if label.isEmpty { label = "none" }
+        return label.uppercased()
+    }.value
+  - |
+    func labelled(_ i: Int) async -> String {
+        var label = await name(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }
+  - |
+    let all: [Entry] = {
+        var out: [Entry] = []
+        out += global
+        return out
+    }()
+  - |
+    let rows = items.map { i in
+        var row: [String: Any] = ["id": i.id]
+        if let on = i.on { row["on"] = on }
+        return row
+    }
+  - |
+    check("a check") {
+        func synced(_ resolved: Bool) -> Item {
+            var item = newItem()
+            if resolved { item = resolvedItem() }
+            return item
+        }
+        return synced(true).ok
+    }
