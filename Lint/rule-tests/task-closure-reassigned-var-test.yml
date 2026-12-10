@@ -1,6 +1,18 @@
 id: task-closure-reassigned-var
 invalid:
   - |
+    let r = await Task { () async -> [String] in
+        var h = await f(i)
+        if h.isEmpty { h = ["x"] }
+        return h
+    }.value
+  - |
+    let label = { () async -> String in
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }
+  - |
     let got = await Task.detached { () async -> String in
         var label = await name(i)
         if label.isEmpty { label = "none" }
@@ -51,6 +63,18 @@ invalid:
         return label
     }).value
   - |
+    let got = await Task<String, Never>(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task<String, Never>(priority: .high) {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
     let got = await Task<String, Never>(priority: .high, operation: {
         var label = nameSync(i)
         if label.isEmpty { label = "none" }
@@ -58,6 +82,12 @@ invalid:
     }).value
   - |
     let got = await Task.detached(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task.detached(priority: .high, operation: {
         var label = nameSync(i)
         if label.isEmpty { label = "none" }
         return label
@@ -87,6 +117,24 @@ invalid:
         return label
     })
   - |
+    group.addTask(priority: .high, operation: {
+        var label = lookup(i)
+        if label.isEmpty { label = "none" }
+        return label
+    })
+  - |
+    group.addTaskUnlessCancelled {
+        var label = lookup(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }
+  - |
+    group.addTaskUnlessCancelled(operation: {
+        var label = lookup(i)
+        if label.isEmpty { label = "none" }
+        return label
+    })
+  - |
     let all = await withTaskGroup(of: String.self) { group in
         var first = ""
         for await name in group { first = name }
@@ -111,6 +159,16 @@ valid:
         return label
     }()
   - |
+    let got = await Task(operation: {
+        let label = nameSync(i)
+        return label.isEmpty ? "none" : label
+    }).value
+  - |
+    let got = await Task<String, Never> {
+        let label = nameSync(i)
+        return label.isEmpty ? "none" : label
+    }.value
+  - |
     let got = retry(operation: {
         var label = nameSync(i)
         if label.isEmpty { label = "none" }
@@ -118,6 +176,12 @@ valid:
     })
   - |
     let got = Retry<String>(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    })
+  - |
+    let got = Lazy<String>(make: {
         var label = nameSync(i)
         if label.isEmpty { label = "none" }
         return label
