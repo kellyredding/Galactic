@@ -105,6 +105,24 @@ invalid:
         return label
     }.value
   - |
+    let got = await Task.detached<String, Never>(priority: .high) {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    let got = await Task.detached<String, Never>(priority: .high, operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task.detached<String, Never>(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
     group.addTask {
         var label = lookup(i)
         if label.isEmpty { label = "none" }
@@ -165,6 +183,11 @@ valid:
     }).value
   - |
     let got = await Task<String, Never> {
+        let label = nameSync(i)
+        return label.isEmpty ? "none" : label
+    }.value
+  - |
+    let got = await Task.detached<String, Never>(priority: .high) {
         let label = nameSync(i)
         return label.isEmpty ? "none" : label
     }.value

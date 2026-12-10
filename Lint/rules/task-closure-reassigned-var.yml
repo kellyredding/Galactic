@@ -67,7 +67,7 @@ rule:
                   kind: call_suffix
                   inside: &taskcall
                     kind: call_expression
-                    regex: '^((try[?!]?|await)\s+)*(Task(<[^{]*?>)?(\.detached)?|(\w+\.)*addTask(UnlessCancelled)?|with(Throwing)?(Discarding)?TaskGroup)\s*[({]'
+                    regex: '^((try[?!]?|await)\s+)*(Task(<[^{]*?>)?(\.detached(<[^{]*?>)?)?|(\w+\.)*addTask(UnlessCancelled)?|with(Throwing)?(Discarding)?TaskGroup)\s*[({]'
               - inside:
                   kind: value_argument
                   inside:
