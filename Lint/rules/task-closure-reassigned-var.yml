@@ -65,6 +65,25 @@ rule:
                       - kind: computed_property
               - inside:
                   kind: call_suffix
-                  inside:
+                  inside: &taskcall
                     kind: call_expression
-                    regex: '^((try[?!]?|await)\s+)*(Task(\.detached)?|(\w+\.)*addTask(UnlessCancelled)?|with(Throwing)?(Discarding)?TaskGroup)\s*[({]'
+                    regex: '^((try[?!]?|await)\s+)*(Task(<[^{]*?>)?(\.detached)?|(\w+\.)*addTask(UnlessCancelled)?|with(Throwing)?(Discarding)?TaskGroup)\s*[({]'
+              - inside:
+                  kind: value_argument
+                  inside:
+                    kind: value_arguments
+                    inside:
+                      kind: call_suffix
+                      inside: *taskcall
+              - inside:
+                  kind: constructor_suffix
+                  inside: &taskinit
+                    kind: constructor_expression
+                    regex: '^Task(\.detached)?\s*<'
+              - inside:
+                  kind: value_argument
+                  inside:
+                    kind: value_arguments
+                    inside:
+                      kind: constructor_suffix
+                      inside: *taskinit

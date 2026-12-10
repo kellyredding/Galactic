@@ -21,17 +21,83 @@ invalid:
         return label
     }.value
   - |
+    let got = await Task {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    let got = await Task(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task<String, Never> {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    let got = await Task(priority: .high) {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    let got = await Task(priority: .high, operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task<String, Never>(priority: .high, operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task.detached(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }).value
+  - |
+    let got = await Task<String, Never>.detached {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
+    let got = await Task.detached<String, Never> {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    }.value
+  - |
     group.addTask {
         var label = lookup(i)
         if label.isEmpty { label = "none" }
         return label
     }
   - |
+    group.addTask(operation: {
+        var label = lookup(i)
+        if label.isEmpty { label = "none" }
+        return label
+    })
+  - |
     let all = await withTaskGroup(of: String.self) { group in
         var first = ""
         for await name in group { first = name }
         return first
     }
+  - |
+    let all = await withTaskGroup(of: String.self, body: { group in
+        var first = ""
+        for await name in group { first = name }
+        return first
+    })
 valid:
   - |
     let r = await Task { () async -> [String] in
@@ -44,6 +110,18 @@ valid:
         if label.isEmpty { label = "none" }
         return label
     }()
+  - |
+    let got = retry(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    })
+  - |
+    let got = Retry<String>(operation: {
+        var label = nameSync(i)
+        if label.isEmpty { label = "none" }
+        return label
+    })
   - |
     let labels = items.map { i in
         var label = nameSync(i)
