@@ -40,8 +40,10 @@ class FileIndexIsolatedTestCase: XCTestCase {
         let refusalBackoff = FileIndexRefreshSweep.refusalBackoff
         let maxConcurrentRefreshes = FileIndexRefreshSweep.maxConcurrentRefreshes
         let overlayRebuildCeiling = FileCorpusStore.overlayRebuildCeiling
+        let watchExclusions = FileCorpusStore.watchExclusions
         restore = {
             FileCorpusStore.watchesForChanges = watchesForChanges
+            FileCorpusStore.watchExclusions = watchExclusions
             FileIndexRefreshSweep.isEnabled = sweepIsEnabled
             FileIndexRefreshSweep.targetAge = targetAge
             FileIndexRefreshSweep.tickInterval = tickInterval

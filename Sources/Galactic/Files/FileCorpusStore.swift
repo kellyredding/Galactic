@@ -772,6 +772,7 @@ public actor FileCorpusStore {
             list = derived
         }
         roots[root]?.resolvedSkipList = list
+        watchers[root]?.update(skipList: list)
         return list
     }
 
@@ -1947,11 +1948,65 @@ public actor FileCorpusStore {
 
     private var watchers: [String: FileIndexWatcher] = [:]
 
+    /// Folders a stream leaves out, or nil for the defaults. Read as a root
+    /// starts being watched; the first eight strictly under it apply.
+    public static var watchExclusions: [String]?
+
+    /// Churn under a home folder that nobody searches: `Library`, the index's
+    /// own folder, and three agent scratch folders.
+    public static func defaultWatchExclusions(home: String) -> [String] {
+        // Resolved, because the folder may be a link and the stream reports
+        // the real path.
+        let claude = FilePaths.canonical(URL(fileURLWithPath: home + "/.claude"))
+        return [home + "/Library", home + "/.galactic"]
+            + ["session-env", "file-history", "projects"].map { claude + "/" + $0 }
+    }
+
+    /// Each candidate canonicalised, kept only when strictly under `root`, and
+    /// no more than the stream takes.
+    static func streamExclusions(
+        _ candidates: [String], underCanonicalRoot root: String
+    ) -> [String] {
+        var kept: [String] = []
+        for candidate in candidates {
+            let canonical = canonicalAllowingMissing(candidate)
+            guard FilePaths.relative(canonical, under: root) != nil,
+                !kept.contains(canonical)
+            else { continue }
+            kept.append(canonical)
+            if kept.count == FileIndexWatcher.maxExclusions { break }
+        }
+        return kept
+    }
+
+    /// `realpath` fails on a folder not made yet, which left a linked prefix
+    /// unresolved and the folder outside its root; so resolve what exists.
+    private static func canonicalAllowingMissing(_ path: String) -> String {
+        var head = URL(fileURLWithPath: path).standardizedFileURL
+        var missing: [String] = []
+        while !FileManager.default.fileExists(atPath: head.path),
+            head.pathComponents.count > 1
+        {
+            missing.insert(head.lastPathComponent, at: 0)
+            head.deleteLastPathComponent()
+        }
+        let resolved = FilePaths.canonical(head)
+        guard !missing.isEmpty else { return resolved }
+        return (resolved == "/" ? "" : resolved) + "/" + missing.joined(separator: "/")
+    }
+
     /// Start watching a root, replaying whatever changed while nothing was
     /// running.
     public func watch(canonicalRoot root: String) {
         guard watchers[root] == nil else { return }
-        let watcher = FileIndexWatcher(canonicalRoot: root)
+        let candidates =
+            Self.watchExclusions
+            ?? Self.defaultWatchExclusions(home: NSHomeDirectory())
+        let watcher = FileIndexWatcher(
+            canonicalRoot: root,
+            exclusions: Self.streamExclusions(candidates, underCanonicalRoot: root),
+            skipList: skipListForEvents(canonicalRoot: root)
+        )
         watchers[root] = watcher
 
         // Replay only if the volume is the one the position was recorded
@@ -1973,6 +2028,10 @@ public actor FileCorpusStore {
 
     func isWatching(canonicalRoot root: String) -> Bool {
         watchers[root] != nil
+    }
+
+    func watcher(forCanonicalRoot root: String) -> FileIndexWatcher? {
+        watchers[root]
     }
 
     /// Drop everything held in memory. For tests.

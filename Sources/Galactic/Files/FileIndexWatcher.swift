@@ -64,11 +64,21 @@ public final class FileIndexWatcher: @unchecked Sendable {
     /// shard, so there is nothing to lose by stopping here.
     public static let replayCeiling: TimeInterval = 30
 
+    /// The most folders a stream can be told to leave out (read from the
+    /// header).
+    public static let maxExclusions = 8
+
     private var stream: FSEventStreamRef?
     private let queue = DispatchQueue(
         label: "com.kellyredding.galactic.index-watch", qos: .utility
     )
     private let canonicalRoot: String
+    /// Canonical folders under the root that the stream does not report.
+    let exclusions: [String]
+    /// Whether the stream took `exclusions`; read on the actor that started it.
+    private(set) var exclusionsAccepted = false
+    /// Names the walk refuses, read on `queue` only.
+    private var skipList: Set<String>
     private let log = FileIndexLog.shared
 
     /// Set only when history was asked for, and cleared by the first
@@ -87,8 +97,22 @@ public final class FileIndexWatcher: @unchecked Sendable {
     /// dispatch item cannot be cancelled once scheduled.
     private var replayIdleToken = 0
 
-    public init(canonicalRoot: String) {
+    public init(
+        canonicalRoot: String, exclusions: [String] = [],
+        skipList: Set<String> = []
+    ) {
         self.canonicalRoot = canonicalRoot
+        self.exclusions = Array(exclusions.prefix(Self.maxExclusions))
+        self.skipList = skipList
+    }
+
+    /// Filter later events against a list the walk has since resolved.
+    public func update(skipList: Set<String>) {
+        queue.async { [self] in self.skipList = skipList }
+    }
+
+    func currentSkipList() -> Set<String> {
+        queue.sync { skipList }
     }
 
     deinit { stopStream() }
@@ -164,6 +188,11 @@ public final class FileIndexWatcher: @unchecked Sendable {
         }
 
         stream = created
+        // The header doesn't say whether this may follow the start, so it
+        // comes before.
+        exclusionsAccepted =
+            !exclusions.isEmpty
+            && FSEventStreamSetExclusionPaths(created, exclusions as CFArray)
         FSEventStreamSetDispatchQueue(created, queue)
 
         // Buffer while the replay arrives. Asking for history means being sent
@@ -198,6 +227,11 @@ public final class FileIndexWatcher: @unchecked Sendable {
                 ("since", since.map(String.init) ?? "now"),
                 ("latency", "\(Self.latency)"),
                 ("replaying", "\(replaying)"),
+                (
+                    "excluded",
+                    exclusions.isEmpty
+                        ? "none" : exclusionsAccepted ? "\(exclusions.count)" : "refused"
+                ),
             ]
         )
     }
@@ -235,7 +269,8 @@ public final class FileIndexWatcher: @unchecked Sendable {
             bits.append(flags[index])
         }
         let sorted = Self.triage(
-            paths: names, flags: bits, canonicalRoot: canonicalRoot
+            paths: names, flags: bits, canonicalRoot: canonicalRoot,
+            exclusions: exclusions, skipList: skipList
         )
         let touched = sorted.touched
         let rescan = sorted.rescan
@@ -281,9 +316,12 @@ public final class FileIndexWatcher: @unchecked Sendable {
             | kFSEventStreamEventFlagKernelDropped
     )
 
+    /// Events in `exclusions`, or beneath a `skipList` name by `noteCreated`'s
+    /// rule, are dropped here so `classify` never reads them.
     static func triage(
         paths: [String], flags: [FSEventStreamEventFlags],
-        canonicalRoot root: String
+        canonicalRoot root: String,
+        exclusions: [String] = [], skipList: Set<String> = []
     ) -> Triage {
         var result = Triage()
         result.touched.reserveCapacity(paths.count)
@@ -307,9 +345,24 @@ public final class FileIndexWatcher: @unchecked Sendable {
                 result.historyDone = true
                 continue
             }
+            if isFiltered(path, root: root, exclusions: exclusions, skipList: skipList) {
+                continue
+            }
             result.touched.append(path)
         }
         return result
+    }
+
+    private static func isFiltered(
+        _ path: String, root: String, exclusions: [String], skipList: Set<String>
+    ) -> Bool {
+        for excluded in exclusions
+        where path == excluded || path.hasPrefix(excluded + "/") {
+            return true
+        }
+        guard !skipList.isEmpty, let relative = FilePaths.relative(path, under: root)
+        else { return false }
+        return !FileCorpusStore.isIndexable(relative, skipping: skipList)
     }
 
     /// Hand a batch to the store.
