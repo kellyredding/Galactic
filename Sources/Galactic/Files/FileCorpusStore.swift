@@ -1936,21 +1936,8 @@ public actor FileCorpusStore {
         }
         var applied = 0
         for (root, batch) in batches {
-            let exclusions = exclusions(forCanonicalRoot: root)
-            let skipList = skipListForEvents(canonicalRoot: root)
-            let refused = { (path: String) in
-                FileIndexWatcher.isFiltered(
-                    path, root: root, exclusions: exclusions, skipList: skipList
-                )
-            }
-            let kept = (
-                created: batch.created.filter { !refused($0.path) },
-                removed: batch.removed.filter { !refused($0) }
-            )
-            applied += kept.created.count + kept.removed.count
-            apply(
-                created: kept.created, removed: kept.removed, rescan: [],
-                canonicalRoot: root
+            applied += applyFiltered(
+                created: batch.created, removed: batch.removed, canonicalRoot: root
             )
         }
         log.record(
@@ -1963,11 +1950,93 @@ public actor FileCorpusStore {
         )
     }
 
+    /// Apply changes found outside the stream, through the stream's filters,
+    /// and with no event id: only the live stream moves positions.
+    @discardableResult
+    func applyFiltered(
+        created: [Appearance], removed: [String], canonicalRoot root: String
+    ) -> Int {
+        let exclusions = exclusions(forCanonicalRoot: root)
+        let skipList = skipListForEvents(canonicalRoot: root)
+        let refused = { (path: String) in
+            FileIndexWatcher.isFiltered(
+                path, root: root, exclusions: exclusions, skipList: skipList
+            )
+        }
+        let kept = (
+            created: created.filter { !refused($0.path) },
+            removed: removed.filter { !refused($0) }
+        )
+        apply(
+            created: kept.created, removed: kept.removed, rescan: [],
+            canonicalRoot: root
+        )
+        return kept.created.count + kept.removed.count
+    }
+
     /// The longest root this process holds that `path` falls under.
     private func heldRoot(containing path: String) -> String? {
         roots.keys
             .filter { FilePaths.relative(path, under: $0) != nil }
             .max { $0.count < $1.count }
+    }
+
+    // MARK: - Folders the host works in
+
+    /// The folders the host's sessions work in, rechecked on a slow tick for
+    /// changes the stream delivers late or not at all. Replaces the last list.
+    nonisolated public func setActiveFolders(_ folders: [String]) {
+        let call = FileIndexReconciler.nextCall()
+        Task { await setActiveFoldersNow(folders, call: call) }
+    }
+
+    /// `setActiveFolders`, finished before it returns.
+    nonisolated func setActiveFoldersNow(
+        _ folders: [String], call: UInt64 = FileIndexReconciler.nextCall()
+    ) async {
+        let canonical = folders.filter { $0.hasPrefix("/") }
+            .map(Self.canonicalAllowingMissing)
+        await FileIndexReconciler.shared.setFolders(canonical, call: call)
+    }
+
+    /// One view per held root with an active folder under it.
+    func reconcileViews(for folders: [String]) -> [FileIndexReconciler.View] {
+        var accepted: [String: [String]] = [:]
+        for folder in folders {
+            // A root's top, or a folder holding the home folder, is too large
+            // to recheck on a tick.
+            guard roots[folder] == nil,
+                !FileCorpusBuilder.coversHomeDirectory(folder),
+                let root = heldRoot(containing: folder),
+                let relative = FilePaths.relative(folder, under: root)
+            else { continue }
+            let skipList = skipListForEvents(canonicalRoot: root)
+            guard
+                !relative.split(separator: "/").contains(where: {
+                    skipList.contains(String($0))
+                }),
+                !FileIndexWatcher.isFiltered(
+                    folder, root: root,
+                    exclusions: exclusions(forCanonicalRoot: root), skipList: []
+                )
+            else { continue }
+            accepted[root, default: []].append(relative)
+        }
+        return accepted.compactMap { root, relatives in
+            guard let state = roots[root] else { return nil }
+            var walkedAt: [String: Date] = [:]
+            for shard in catalog?.shards(forRoot: root) ?? [] {
+                walkedAt[shard.name] = shard.walkedAt
+            }
+            return FileIndexReconciler.View(
+                root: root, folders: relatives, shards: state.shards,
+                removed: state.removed,
+                added: state.added.mapValues { $0.isDirectory },
+                walkedAt: walkedAt, walking: state.walkingShards,
+                skipList: skipListForEvents(canonicalRoot: root),
+                exclusions: exclusions(forCanonicalRoot: root)
+            )
+        }
     }
 
     /// Apply a completed replay, then record how far the rest of the root got.
@@ -2197,11 +2266,10 @@ public actor FileCorpusStore {
         }
     }
 
-    /// What a replay too long to read leaves owed: every shard but the private
-    /// ones is marked, and the sweep walks them oldest first.
+    /// What a replay too long to read leaves owed: the host's active folders
+    /// are rechecked now, and the sweep walks the rest oldest first.
     private func catchUpAfterSkippedReplay(canonicalRoot root: String) {
-        // The host's active folders get their reconciler pass here, ahead of
-        // the sweep, once there is one.
+        spawn { _ = await FileIndexReconciler.shared.tick(canonicalRoot: root) }
         markRootDirty(canonicalRoot: root, reason: "replay-skipped")
     }
 

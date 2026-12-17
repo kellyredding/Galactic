@@ -41,7 +41,11 @@ class FileIndexIsolatedTestCase: XCTestCase {
         let maxConcurrentRefreshes = FileIndexRefreshSweep.maxConcurrentRefreshes
         let overlayRebuildCeiling = FileCorpusStore.overlayRebuildCeiling
         let watchExclusions = FileCorpusStore.watchExclusions
+        let reconcilerIsEnabled = FileIndexReconciler.isEnabled
+        let reconcilerTickInterval = FileIndexReconciler.tickInterval
         restore = {
+            FileIndexReconciler.isEnabled = reconcilerIsEnabled
+            FileIndexReconciler.tickInterval = reconcilerTickInterval
             FileCorpusStore.watchesForChanges = watchesForChanges
             FileCorpusStore.watchExclusions = watchExclusions
             FileIndexRefreshSweep.isEnabled = sweepIsEnabled
@@ -63,6 +67,8 @@ class FileIndexIsolatedTestCase: XCTestCase {
         // competes for the same two overlapping slots, so some of its passes
         // return having done nothing.
         FileIndexRefreshSweep.isEnabled = false
+        // The same for the active-folder recheck: passes run only when asked.
+        FileIndexReconciler.isEnabled = false
     }
 
     override func tearDown() async throws {
