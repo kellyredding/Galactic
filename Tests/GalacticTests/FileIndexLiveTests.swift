@@ -222,8 +222,9 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
     // MARK: - End to end
 
     /// The real thing: a live FSEvents stream, a real file, no manual
-    /// notification. Slow by nature — the stream coalesces on a latency window
-    /// — so it polls rather than assuming a fixed delay.
+    /// notification. Slow by nature — and on some machines the file-change
+    /// service delivers nothing to anyone for minutes — so a plain stream of
+    /// our own is the control: the index is only at fault when that one heard.
     func testFileSystemEventsUpdateTheIndexOnTheirOwn() async throws {
         // The subject of this one test, so it asks for the watcher the rest of
         // the suite is deliberately without.
@@ -232,27 +233,68 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
         await indexRoot()
         XCTAssertTrue(found("watched").isEmpty)
 
-        try touch("src/watched_by_events.swift")
-
-        var appeared = false
-        for _ in 0..<40 {
-            try await Task.sleep(nanoseconds: 250_000_000)
-            if !found("watched").isEmpty { appeared = true; break }
-        }
-        XCTAssertTrue(
-            appeared,
-            "a file created under a watched root never reached the index"
+        let control = FileEventsControl(
+            watching: canonical + "/src/watched_by_events.swift"
         )
+        guard control.start(root: canonical) else {
+            return XCTFail("the control stream did not start")
+        }
+        defer { control.stop() }
+
+        try touch("src/watched_by_events.swift")
+        guard
+            try await awaitIndex(
+                after: "created file", controlSawAt: { control.createdAt },
+                until: { !found("watched").isEmpty }
+            )
+        else { return }
 
         let created = root.appendingPathComponent("src/watched_by_events.swift")
         try FileManager.default.removeItem(at: created)
+        try await awaitIndex(
+            after: "removal", controlSawAt: { control.removedAt },
+            until: { found("watched").isEmpty }
+        )
+    }
 
-        var vanished = false
-        for _ in 0..<40 {
+    /// How long the file-change service gets to tell a plain stream anything.
+    private static let serviceWindow: TimeInterval = 60
+    /// How long the index gets once the plain stream has been told; the watcher
+    /// batches at two seconds.
+    private static let indexGrace: TimeInterval = 6
+
+    /// Waits for the index and the control, each on its own condition. Skips
+    /// when the control never heard, fails when it heard and the index did not.
+    @discardableResult
+    private func awaitIndex(
+        after what: String, controlSawAt: () -> Date?, until reached: () -> Bool
+    ) async throws -> Bool {
+        let started = Date()
+        while !reached() {
+            if let heard = controlSawAt() {
+                if Date().timeIntervalSince(heard) > Self.indexGrace {
+                    XCTFail(
+                        "the file-change service delivered the \(what) to a plain stream, "
+                            + "and the index did not follow within \(Self.indexGrace) s"
+                    )
+                    return false
+                }
+            } else if Date().timeIntervalSince(started) > Self.serviceWindow {
+                throw XCTSkip(
+                    "the machine's file-change service (FSEvents) didn't deliver the "
+                        + "\(what)'s event to a plain stream within \(Self.serviceWindow) s; "
+                        + "the index can't be judged"
+                )
+            }
             try await Task.sleep(nanoseconds: 250_000_000)
-            if found("watched").isEmpty { vanished = true; break }
         }
-        XCTAssertTrue(vanished, "a deleted file stayed in the index")
+        if let heard = controlSawAt() {
+            print(
+                "file-events control heard the \(what) "
+                    + "\(heard.timeIntervalSince(started)) s after it was made"
+            )
+        }
+        return true
     }
 
     /// Deferred, so a burst lands as one group, and short enough to leave the
@@ -1066,5 +1108,80 @@ extension FileIndexLiveTests {
         let directory = root.appendingPathComponent("adir")
         let classified = FileCorpusStore.classify([directory.path])
         XCTAssertEqual(classified.created.first?.isDirectory, true)
+    }
+}
+
+/// A plain since-now stream on a root, noting when it is told about one path.
+/// It runs beside the index's own watcher, so a test can tell the file-change
+/// service not delivering from the index not listening.
+private final class FileEventsControl: @unchecked Sendable {
+
+    private let path: String
+    private let queue = DispatchQueue(label: "galactic.test.file-events-control")
+    private let lock = NSLock()
+    private var stream: FSEventStreamRef?
+    private var created: Date?
+    private var removed: Date?
+
+    init(watching path: String) { self.path = path }
+
+    /// When any event first named the path, and when one first said it was
+    /// removed.
+    var createdAt: Date? { lock.withLock { created } }
+    var removedAt: Date? { lock.withLock { removed } }
+
+    func start(root: String) -> Bool {
+        var context = FSEventStreamContext(
+            version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil, release: nil, copyDescription: nil
+        )
+        guard
+            let made = FSEventStreamCreate(
+                kCFAllocatorDefault, Self.callback, &context, [root] as CFArray,
+                FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5,
+                FSEventStreamCreateFlags(
+                    kFSEventStreamCreateFlagUseCFTypes
+                        | kFSEventStreamCreateFlagFileEvents
+                )
+            )
+        else { return false }
+        FSEventStreamSetDispatchQueue(made, queue)
+        stream = made
+        return FSEventStreamStart(made)
+    }
+
+    func stop() {
+        guard let made = stream else { return }
+        stream = nil
+        FSEventStreamStop(made)
+        FSEventStreamInvalidate(made)
+        FSEventStreamRelease(made)
+        // A callback already running finishes before this object can go.
+        queue.sync {}
+    }
+
+    private static let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+        guard let info else { return }
+        Unmanaged<FileEventsControl>.fromOpaque(info).takeUnretainedValue()
+            .record(count: count, paths: paths, flags: flags)
+    }
+
+    private func record(
+        count: Int, paths: UnsafeMutableRawPointer,
+        flags: UnsafePointer<FSEventStreamEventFlags>
+    ) {
+        let list = unsafeBitCast(paths, to: NSArray.self)
+        let now = Date()
+        for index in 0..<count {
+            guard let name = list[index] as? String, name == path else { continue }
+            lock.withLock {
+                if created == nil { created = now }
+                if removed == nil,
+                    flags[index] & FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved) != 0
+                {
+                    removed = now
+                }
+            }
+        }
     }
 }
