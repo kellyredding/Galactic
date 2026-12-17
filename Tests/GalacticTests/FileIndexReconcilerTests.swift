@@ -90,11 +90,12 @@ final class FileIndexReconcilerTests: FileIndexIsolatedTestCase {
 
     @discardableResult
     private func tick(
-        maxStats: Int = FileIndexReconciler.maxStatsPerTick,
+        statSeconds: TimeInterval = FileIndexReconciler.statSecondsPerTick,
+        maxStats: Int = .max,
         maxListings: Int = FileIndexReconciler.maxListingsPerTick
     ) async -> FileIndexReconciler.Pass {
         await FileIndexReconciler.shared.tick(
-            maxStats: maxStats, maxListings: maxListings
+            statSeconds: statSeconds, maxStats: maxStats, maxListings: maxListings
         )
     }
 
@@ -113,6 +114,26 @@ final class FileIndexReconcilerTests: FileIndexIsolatedTestCase {
 
         XCTAssertEqual(pass.listed, [canonical + "/app"])
         XCTAssertEqual(found("freshthing"), ["app/fresh_thing.swift"])
+    }
+
+    /// A round that fits the time budget is whole each tick, so a file in any
+    /// directory, however deep or quiet, is found on the next one.
+    func testANewFileAnywhereIsFoundWithinOneTickWhenTheRoundFits() async throws {
+        let deep = ["app", "app/a", "app/a/b", "app/a/b/c", "app/z", "app/z/y"]
+        for directory in deep.dropFirst() { try touch("\(directory)/seed.swift") }
+        try backdate(deep)
+        await index(root)
+        await activate(["app"])
+        let settled = await tick()
+        XCTAssertEqual(settled.stated, deep.count)
+        XCTAssertEqual(settled.carried, 0, "the round did not fit one tick")
+        try touch("app/a/b/c/deep_thing.swift")
+
+        let pass = await tick()
+
+        XCTAssertEqual(pass.built, deep.count)
+        XCTAssertEqual(pass.listed, [canonical + "/app/a/b/c"])
+        XCTAssertEqual(found("deepthing"), ["app/a/b/c/deep_thing.swift"])
     }
 
     func testARemovedFileDisappears() async throws {
@@ -217,6 +238,65 @@ final class FileIndexReconcilerTests: FileIndexIsolatedTestCase {
         let second = await tick(maxStats: 2)
         XCTAssertEqual(second.stated, 2)
         XCTAssertEqual(second.carried, 0)
+    }
+
+    /// A spent budget still states one directory, so a round always moves.
+    func testTheTimeBudgetCarriesWorkOver() async throws {
+        for name in ["one", "two"] { try touch("app/\(name)/seed.swift") }
+        try backdate(["app", "app/one", "app/two"])
+        await index(root)
+        await activate(["app"])
+
+        let first = await tick(statSeconds: 0)
+        XCTAssertEqual(first.stated, 1)
+        XCTAssertEqual(first.carried, 2)
+        let second = await tick(statSeconds: 0)
+        XCTAssertEqual(second.built, 0, "the round was rebuilt before it finished")
+        XCTAssertEqual(second.carried, 1)
+        let third = await tick()
+        XCTAssertEqual(third.stated, 1)
+        XCTAssertEqual(third.carried, 0)
+    }
+
+    /// A folder named while a round is under way goes ahead of the round.
+    func testANewActiveFolderIsStatedOnTheNextTick() async throws {
+        for name in ["a", "b", "c"] { try touch("one/\(name)/seed.swift") }
+        try touch("two/seed.swift")
+        try backdate(["one", "one/a", "one/b", "one/c", "two"])
+        await index(root)
+        await activate(["one"])
+        let first = await tick(maxStats: 1)
+        XCTAssertEqual(first.carried, 3)
+        await activate(["one", "two"])
+        try touch("two/arrived_thing.swift")
+
+        let pass = await tick(maxStats: 1)
+
+        XCTAssertEqual(pass.built, 1)
+        XCTAssertEqual(pass.listed, [canonical + "/two"])
+        XCTAssertEqual(found("arrivedthing"), ["two/arrived_thing.swift"])
+    }
+
+    /// A directory found changed is stated every pass, not once a round.
+    func testARecentlyChangedDirectoryIsStatedAheadOfACarriedRound() async throws {
+        for name in ["a", "b", "c"] { try touch("app/\(name)/seed.swift") }
+        try backdate(["app", "app/a", "app/b", "app/c"])
+        await index(root)
+        await activate(["app"])
+        await tick()
+        try touch("app/b/first.swift")
+        let changed = await tick()
+        XCTAssertEqual(changed.listed, [canonical + "/app/b"])
+        let carrying = await tick(maxStats: 2)
+        XCTAssertEqual(carrying.recent, 1)
+        XCTAssertEqual(carrying.carried, 3)
+        try touch("app/b/second_thing.swift")
+
+        let pass = await tick(maxStats: 1)
+
+        XCTAssertEqual(pass.built, 0)
+        XCTAssertEqual(pass.listed, [canonical + "/app/b"])
+        XCTAssertEqual(found("secondthing"), ["app/b/second_thing.swift"])
     }
 
     // MARK: - Which folders are rechecked

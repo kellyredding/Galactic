@@ -13,8 +13,17 @@ public actor FileIndexReconciler {
     /// Whether the tick runs on its own; a pass asked for by hand still runs.
     public static var isEnabled = true
 
-    static let maxStatsPerTick = 4_000
+    /// Stating stops once this is spent, so a round fits one tick while the
+    /// folders' inodes are warm; at least one directory is stated a pass.
+    static let statSecondsPerTick: TimeInterval = 0.15
     static let maxListingsPerTick = 64
+
+    /// How long a directory found changed is stated every pass, ahead of the
+    /// round.
+    static let recentWindow: TimeInterval = 600
+
+    /// How often a pass that found nothing and carried nothing is logged.
+    static let quietLogInterval: TimeInterval = 60
 
     /// A shard's `walkedAt` is when it was published, not when its walk began.
     static let walkSlack: TimeInterval = 1_800
@@ -48,6 +57,9 @@ public actor FileIndexReconciler {
         var created = 0
         var removed = 0
         var carried = 0
+        /// Directories queued when a round began or a folder arrived.
+        var built = 0
+        var recent = 0
     }
 
     private struct Item: Sendable {
@@ -64,6 +76,11 @@ public actor FileIndexReconciler {
     private var stamps: [String: Stamp] = [:]
     private var toStat: [Item] = []
     private var toList: [Item] = []
+    /// Folders named since the last pass, queued ahead of the round.
+    private var fresh: Set<String> = []
+    /// Directories a listing found changed, by path, with when.
+    private var recent: [String: (item: Item, at: Date)] = [:]
+    private var lastLogged: Date?
     private var loop: Task<Void, Never>?
     private var running: Task<Pass, Never>?
     private let log = FileIndexLog.shared
@@ -84,11 +101,13 @@ public actor FileIndexReconciler {
         guard call > lastCall else { return }
         lastCall = call
         let current = Array(Set(canonical)).sorted()
+        fresh = fresh.union(Set(current).subtracting(folders)).intersection(current)
         folders = current
         let under = { (path: String) in
             current.contains { path == $0 || path.hasPrefix($0 + "/") }
         }
         stamps = stamps.filter { under($0.key) }
+        recent = recent.filter { under($0.key) }
         toStat.removeAll { !under($0.path) }
         toList.removeAll { !under($0.path) }
         if folders.isEmpty {
@@ -113,6 +132,9 @@ public actor FileIndexReconciler {
         stamps = [:]
         toStat = []
         toList = []
+        fresh = []
+        recent = [:]
+        lastLogged = nil
     }
 
     private func startIfNeeded() {
@@ -137,14 +159,16 @@ public actor FileIndexReconciler {
     @discardableResult
     func tick(
         canonicalRoot root: String? = nil,
-        maxStats: Int = FileIndexReconciler.maxStatsPerTick,
+        statSeconds: TimeInterval = FileIndexReconciler.statSecondsPerTick,
+        maxStats: Int = .max,
         maxListings: Int = FileIndexReconciler.maxListingsPerTick
     ) async -> Pass {
         let previous = running
         let next = Task {
             _ = await previous?.value
             let pass = await self.reconcile(
-                only: root, maxStats: maxStats, maxListings: maxListings
+                only: root, statSeconds: statSeconds, maxStats: maxStats,
+                maxListings: maxListings
             )
             return pass
         }
@@ -153,10 +177,11 @@ public actor FileIndexReconciler {
         return pass
     }
 
-    private func reconcile(only: String?, maxStats: Int, maxListings: Int) async
-        -> Pass
-    {
+    private func reconcile(
+        only: String?, statSeconds: TimeInterval, maxStats: Int, maxListings: Int
+    ) async -> Pass {
         var pass = Pass()
+        let started = Self.uptime()
         let views = await FileCorpusStore.shared.reconcileViews(for: folders)
         let byRoot = Dictionary(
             views.filter { only == nil || $0.root == only }.map { ($0.root, $0) },
@@ -171,24 +196,57 @@ public actor FileIndexReconciler {
         }
         toStat.removeAll { considered($0) && !offered($0) }
         toList.removeAll { considered($0) && !offered($0) }
+        recent = recent.filter { !considered($0.value.item) || offered($0.value.item) }
 
-        if !toStat.contains(where: considered) {
-            for view in byRoot.values.sorted(by: { $0.root < $1.root }) {
-                var seen: Set<String> = []
-                for folder in view.folders {
-                    for relative in Self.directories(under: folder, in: view)
-                    where seen.insert(relative).inserted {
-                        toStat.append(Item(root: view.root, relative: relative))
-                    }
+        let sortedViews = byRoot.values.sorted { $0.root < $1.root }
+        let isRoundOver = !toStat.contains(where: considered)
+        var arrived: [Item] = []
+        for view in sortedViews {
+            var seen: Set<String> = []
+            for folder in view.folders {
+                let isFresh = fresh.remove(view.root + "/" + folder) != nil
+                guard isRoundOver || isFresh else { continue }
+                for relative in Self.directories(under: folder, in: view)
+                where seen.insert(relative).inserted {
+                    arrived.append(Item(root: view.root, relative: relative))
                 }
             }
         }
+        pass.built = arrived.count
+        if isRoundOver {
+            toStat += arrived
+        } else if !arrived.isEmpty {
+            let paths = Set(arrived.map(\.path))
+            toStat.removeAll { paths.contains($0.path) }
+            toStat = arrived + toStat
+        }
 
+        let statStarted = Self.uptime()
+        let deadline = statStarted + UInt64(max(0, statSeconds) * 1_000_000_000)
+        let now = Date()
         var waiting = Set(toList.map(\.path))
         var statBudget = maxStats
+        for (path, entry) in recent where considered(entry.item) {
+            guard now.timeIntervalSince(entry.at) < Self.recentWindow,
+                let view = byRoot[entry.item.root]
+            else {
+                recent[path] = nil
+                continue
+            }
+            guard statBudget > 0, Self.uptime() < deadline else { break }
+            let shard = Self.shard(holdingChildrenOf: entry.item.relative)
+            if view.walking.contains(shard) { continue }
+            statBudget -= 1
+            pass.stated += 1
+            pass.recent += 1
+            settle(entry.item, shard: shard, in: view, waiting: &waiting)
+        }
+
+        var roundStated = 0
         var carriedStats: [Item] = []
         for item in toStat {
-            guard considered(item), statBudget > 0, let view = byRoot[item.root]
+            guard considered(item), statBudget > 0, let view = byRoot[item.root],
+                roundStated == 0 || Self.uptime() < deadline
             else {
                 carriedStats.append(item)
                 continue
@@ -196,24 +254,12 @@ public actor FileIndexReconciler {
             let shard = Self.shard(holdingChildrenOf: item.relative)
             if view.walking.contains(shard) { continue }
             statBudget -= 1
+            roundStated += 1
             pass.stated += 1
-            let path = item.path
-            guard let stamp = Self.stamp(of: path) else {
-                stamps[path] = nil
-                continue
-            }
-            guard isChanged(path, stamp: stamp, walkedAt: view.walkedAt[shard])
-            else {
-                stamps[path] = stamp
-                continue
-            }
-            if waiting.insert(path).inserted {
-                toList.append(Item(root: item.root, relative: item.relative, stamp: stamp))
-            } else if let index = toList.firstIndex(where: { $0.path == path }) {
-                toList[index].stamp = stamp
-            }
+            settle(item, shard: shard, in: view, waiting: &waiting)
         }
         toStat = carriedStats
+        let statEnded = Self.uptime()
 
         var listBudget = maxListings
         var carriedListings: [Item] = []
@@ -228,6 +274,7 @@ public actor FileIndexReconciler {
             guard let diff = Self.diff(item.relative, in: view) else { continue }
             pass.listed.append(item.path)
             stamps[item.path] = item.stamp
+            recent[item.path] = (Item(root: item.root, relative: item.relative), now)
             found[item.root, default: ([], [])].created += diff.created
             found[item.root, default: ([], [])].removed += diff.removed
         }
@@ -241,21 +288,56 @@ public actor FileIndexReconciler {
                 created: batch.created, removed: batch.removed, canonicalRoot: root
             )
         }
-        if !pass.listed.isEmpty {
+        let isQuietDue = lastLogged.map {
+            Date().timeIntervalSince($0) >= Self.quietLogInterval
+        } ?? true
+        if !pass.listed.isEmpty || pass.carried > 0 || isQuietDue {
+            lastLogged = Date()
             log.record(
                 "reconcile",
                 [
                     ("event", "pass"),
                     ("roots", "\(byRoot.count)"),
+                    ("built", "\(pass.built)"),
                     ("stated", "\(pass.stated)"),
+                    ("recent", "\(pass.recent)"),
                     ("listed", "\(pass.listed.count)"),
                     ("created", "\(pass.created)"),
                     ("removed", "\(pass.removed)"),
                     ("carried", "\(pass.carried)"),
+                    ("statSeconds", Self.seconds(from: statStarted, to: statEnded)),
+                    ("seconds", Self.seconds(from: started, to: Self.uptime())),
                 ]
             )
         }
         return pass
+    }
+
+    /// States one directory, queueing it for a listing if it changed.
+    private func settle(
+        _ item: Item, shard: String, in view: View, waiting: inout Set<String>
+    ) {
+        let path = item.path
+        guard let stamp = Self.stamp(of: path) else {
+            stamps[path] = nil
+            recent[path] = nil
+            return
+        }
+        guard isChanged(path, stamp: stamp, walkedAt: view.walkedAt[shard]) else {
+            stamps[path] = stamp
+            return
+        }
+        if waiting.insert(path).inserted {
+            toList.append(Item(root: item.root, relative: item.relative, stamp: stamp))
+        } else if let index = toList.firstIndex(where: { $0.path == path }) {
+            toList[index].stamp = stamp
+        }
+    }
+
+    private static func uptime() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+
+    private static func seconds(from start: UInt64, to end: UInt64) -> String {
+        String(format: "%.3f", Double(end &- start) / 1_000_000_000)
     }
 
     private func isChanged(_ path: String, stamp: Stamp, walkedAt: Date?) -> Bool {
