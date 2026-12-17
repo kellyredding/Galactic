@@ -28,10 +28,17 @@ import CoreServices
 /// exactly right, because the old path stops existing and the new one starts.
 public final class FileIndexWatcher: @unchecked Sendable {
 
-    /// Half a second. Long enough that a build or a checkout arrives in
-    /// batches rather than one event at a time, short enough that a file saved
-    /// in an editor is findable before the reader goes looking for it.
-    public static let latency: CFTimeInterval = 0.5
+    /// Two seconds, deferred: the first change after a quiet spell starts the
+    /// timer and everything inside it lands as one group (read from the header).
+    public static let latency: CFTimeInterval = 2
+
+    static let createFlags = FSEventStreamCreateFlags(
+        kFSEventStreamCreateFlagUseCFTypes
+            | kFSEventStreamCreateFlagFileEvents
+            // Without this a replay can begin mid-chunk and silently skip the
+            // events either side of the boundary.
+            | kFSEventStreamCreateFlagFullHistory
+    )
 
     /// How many replayed paths are worth reading one at a time.
     ///
@@ -151,14 +158,6 @@ public final class FileIndexWatcher: @unchecked Sendable {
             retain: nil, release: nil, copyDescription: nil
         )
 
-        let flags =
-            UInt32(kFSEventStreamCreateFlagUseCFTypes)
-            | UInt32(kFSEventStreamCreateFlagFileEvents)
-            | UInt32(kFSEventStreamCreateFlagNoDefer)
-            // Without this a replay can begin mid-chunk and silently skip the
-            // events either side of the boundary.
-            | UInt32(kFSEventStreamCreateFlagFullHistory)
-
         // Zero means "the beginning of time", which is both the value a failed
         // lookup returns and a request to replay the entire event store — tens
         // of seconds of it. Guarded here rather than at the call site because
@@ -180,7 +179,7 @@ public final class FileIndexWatcher: @unchecked Sendable {
                 [canonicalRoot] as CFArray,
                 start,
                 Self.latency,
-                flags
+                Self.createFlags
             )
         else {
             log.record("watch", [("event", "create-failed"), ("root", canonicalRoot)])

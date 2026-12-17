@@ -1,3 +1,4 @@
+import CoreServices
 import XCTest
 
 @testable import Galactic
@@ -252,6 +253,21 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
             if found("watched").isEmpty { vanished = true; break }
         }
         XCTAssertTrue(vanished, "a deleted file stayed in the index")
+    }
+
+    /// Deferred, so a burst lands as one group, and short enough to leave the
+    /// ten-second poll above most of its time for the service's own delay.
+    func testTheStreamDefersAndItsLatencyFitsTheLivePoll() {
+        let flags = FileIndexWatcher.createFlags
+        XCTAssertEqual(
+            flags & FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer), 0,
+            "the first event after a quiet spell is delivered alone"
+        )
+        XCTAssertNotEqual(
+            flags & FSEventStreamCreateFlags(kFSEventStreamCreateFlagFullHistory), 0,
+            "a replay can start mid-chunk without full history"
+        )
+        XCTAssertLessThanOrEqual(FileIndexWatcher.latency, 10.0 / 4)
     }
 }
 
