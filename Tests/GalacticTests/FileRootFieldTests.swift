@@ -177,22 +177,21 @@ final class FileRootFieldTests: XCTestCase {
     /// The tilde has to survive completion, or one Tab rewrites the field into
     /// an absolute path the reader did not type.
     func testCompletionKeepsTheTildeSpelling() throws {
+        // A temp folder stands in for home's contents; its children are spelled
+        // under the real home path, which is all the abbreviation looks at.
+        try makeDir("sources")
         let home = NSHomeDirectory()
-        let children = FileDirectoryReader.childDirectories(of: home)
-        guard let first = children.sorted().first else {
-            throw XCTSkip("no directories in home on this machine")
-        }
-        let name = (first as NSString).lastPathComponent
-        let field = FileRootField(text: "~/" + String(name.prefix(1)))
+        let children = FileDirectoryReader.childDirectories(of: dir.path)
+            .map { home + "/" + ($0 as NSString).lastPathComponent }
+        XCTAssertEqual(children, [home + "/sources"])
+        let field = FileRootField(text: "~/s")
 
         let completed = field.completion(directories: children, route: nil)
 
-        if let completed {
-            XCTAssertTrue(
-                completed.hasPrefix("~/"),
-                "completed to \(completed), which is no longer abbreviated"
-            )
-        }
+        XCTAssertEqual(
+            completed, "~/sources/",
+            "completed to \(completed ?? "nothing"), which is no longer abbreviated"
+        )
     }
 
     func testCompletionOfEmptyTextIsNothing() {
