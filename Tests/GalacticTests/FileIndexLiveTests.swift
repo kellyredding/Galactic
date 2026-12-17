@@ -226,6 +226,7 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
     /// service delivers nothing to anyone for minutes — so a plain stream of
     /// our own is the control: the index is only at fault when that one heard.
     func testFileSystemEventsUpdateTheIndexOnTheirOwn() async throws {
+        try requireLiveFileEvents()
         // The subject of this one test, so it asks for the watcher the rest of
         // the suite is deliberately without.
         FileCorpusStore.watchesForChanges = true
@@ -254,6 +255,15 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
         try await awaitIndex(
             after: "removal", controlSawAt: { control.removedAt },
             until: { found("watched").isEmpty }
+        )
+    }
+
+    /// The tests that need the machine's real file-change service run only when
+    /// asked for: `GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests`.
+    private func requireLiveFileEvents() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["GALACTIC_LIVE_TESTS"] == "1",
+            "needs the real file-change service; set GALACTIC_LIVE_TESTS=1 to run"
         )
     }
 
@@ -317,6 +327,7 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
     /// A watched root's live stream starts from now even when it has history
     /// to replay, so a change waits on no replay to arrive.
     func testTheLiveStreamStartsBesideTheReplay() async throws {
+        try requireLiveFileEvents()
         FileCorpusStore.watchesForChanges = true
         try touch("src/seed.swift")
         await indexRoot()

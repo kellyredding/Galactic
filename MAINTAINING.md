@@ -29,6 +29,17 @@ needs ast-grep:
 brew install ast-grep
 ```
 
+Two tests need the machine's real file-change service (FSEvents), which
+on some machines delivers nothing for a minute or more, so `swift test`
+skips them at once. Run them before a release:
+
+```bash
+GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests
+```
+
+On a machine whose service never delivers, the first of them still ends
+in a stated skip after its 60 second window.
+
 ## The dependency chain
 
 ```
