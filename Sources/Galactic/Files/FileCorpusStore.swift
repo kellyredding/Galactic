@@ -1760,6 +1760,24 @@ public actor FileCorpusStore {
         if components.count == 1 { mark("", root: root, reason: reason) }
     }
 
+    /// Mark every shard of a root for a rewalk: the file system lost track of
+    /// the whole stream, not of one subtree.
+    ///
+    /// Consent-protected shards are left out. Marking one makes the sweep walk
+    /// it, and that walk raises a dialog; a change inside one still marks it
+    /// through `markSubtreeDirty` when the event names it.
+    public func markRootDirty(
+        canonicalRoot root: String, reason: String = "lost-track"
+    ) {
+        guard roots[root] != nil, let catalog else { return }
+        for shard in catalog.shards(forRoot: root)
+        where !FileCorpusBuilder.isConsentProtected(
+            shard: shard.name, underCanonicalRoot: root
+        ) {
+            mark(shard.name, root: root, reason: reason)
+        }
+    }
+
     private func mark(_ shard: String, root: String, reason: String) {
         // Already known. The condition is cheap to re-derive and the response
         // is not: a database write and a log line per repetition, on the main
@@ -1856,7 +1874,13 @@ public actor FileCorpusStore {
         canonicalRoot root: String
     ) {
         guard roots[root] != nil else { return }
-        for path in rescan { markSubtreeDirty(path, canonicalRoot: root) }
+        for path in rescan {
+            if path == root {
+                markRootDirty(canonicalRoot: root)
+            } else {
+                markSubtreeDirty(path, canonicalRoot: root)
+            }
+        }
         if !removed.isEmpty { noteRemoved(removed, canonicalRoot: root) }
         if !created.isEmpty { noteCreated(created, canonicalRoot: root) }
     }

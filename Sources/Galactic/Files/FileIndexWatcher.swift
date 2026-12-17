@@ -220,29 +220,21 @@ public final class FileIndexWatcher: @unchecked Sendable {
         flags: UnsafePointer<FSEventStreamEventFlags>
     ) {
         let list = unsafeBitCast(paths, to: NSArray.self)
-        var touched: [String] = []
-        var rescan: [String] = []
-        var historyDone = false
-        touched.reserveCapacity(count)
-
+        var names: [String] = []
+        var bits: [FSEventStreamEventFlags] = []
+        names.reserveCapacity(count)
+        bits.reserveCapacity(count)
         for index in 0..<count {
             guard let path = list[index] as? String else { continue }
-            let flag = flags[index]
-            // The file system lost track. There is no way to learn what was
-            // missed, so the only honest answer is to redo that subtree.
-            if flag & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 {
-                rescan.append(path)
-                continue
-            }
-            // Not a path at all: the marker saying the replay is over. It was
-            // being skipped as an uninteresting event, which threw away the one
-            // signal that says when the flood stops.
-            if flag & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 {
-                historyDone = true
-                continue
-            }
-            touched.append(path)
+            names.append(path)
+            bits.append(flags[index])
         }
+        let sorted = Self.triage(
+            paths: names, flags: bits, canonicalRoot: canonicalRoot
+        )
+        let touched = sorted.touched
+        let rescan = sorted.rescan
+        let historyDone = sorted.historyDone
 
         if replaying {
             replayTouched.append(contentsOf: touched)
@@ -263,6 +255,56 @@ public final class FileIndexWatcher: @unchecked Sendable {
         }
 
         deliver(touched: touched, rescan: rescan)
+    }
+
+    /// One callback's events, sorted before anything reads the disk.
+    struct Triage: Equatable {
+        var touched: [String] = []
+        /// Paths whose subtree must be rewalked. The root itself means every
+        /// shard of it.
+        var rescan: [String] = []
+        var historyDone = false
+    }
+
+    /// The flags saying the file system lost track of what happened beneath a
+    /// path. Apple's header says the two dropped flags arrive with
+    /// must-scan-subdirs, but checking each costs nothing and a dropped flag
+    /// arriving alone would otherwise be read as an ordinary change.
+    static let lostTrackFlags = FSEventStreamEventFlags(
+        kFSEventStreamEventFlagMustScanSubDirs
+            | kFSEventStreamEventFlagUserDropped
+            | kFSEventStreamEventFlagKernelDropped
+    )
+
+    static func triage(
+        paths: [String], flags: [FSEventStreamEventFlags],
+        canonicalRoot root: String
+    ) -> Triage {
+        var result = Triage()
+        result.touched.reserveCapacity(paths.count)
+        for (path, flag) in zip(paths, flags) {
+            // A wrapped counter voids every stored position, and a dropped
+            // event may name "/" rather than anything inside the root. Either
+            // way the one target sure to contain what was missed is the root.
+            if flag & FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped) != 0 {
+                result.rescan.append(root)
+                continue
+            }
+            if flag & lostTrackFlags != 0 {
+                let inside = FilePaths.relative(path, under: root) != nil
+                result.rescan.append(inside ? path : root)
+                continue
+            }
+            // Not a path at all: the marker saying the replay is over. It was
+            // being skipped as an uninteresting event, which threw away the one
+            // signal that says when the flood stops.
+            if flag & FSEventStreamEventFlags(kFSEventStreamEventFlagHistoryDone) != 0 {
+                result.historyDone = true
+                continue
+            }
+            result.touched.append(path)
+        }
+        return result
     }
 
     /// Hand a batch to the store.
