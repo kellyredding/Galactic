@@ -199,9 +199,14 @@ final class FileIndexPersistenceTests: XCTestCase {
     /// part of it that grows without limit, which is the failure it exists to
     /// help diagnose.
     func testTheLogRotatesAndStopsGrowing() throws {
+        // A small bound, so a thousand lines pass it many times over: enough
+        // rotations to fill every generation kept and push one out.
+        let original = FileIndexLog.rotateAtBytes
+        FileIndexLog.rotateAtBytes = 32 * 1024
+        defer { FileIndexLog.rotateAtBytes = original }
         let log = FileIndexLog()
         let filler = String(repeating: "x", count: 512)
-        for index in 0..<20_000 {
+        for index in 0..<1_000 {
             log.record("bulk", [("n", "\(index)"), ("pad", filler)])
         }
         log.drain()

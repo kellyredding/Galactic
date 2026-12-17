@@ -75,9 +75,16 @@ final class SourceThemeLoaderTests: XCTestCase {
 
         // The cache is keyed on modification date and size, and a filesystem
         // timestamp is coarse enough that an immediate rewrite of the same
-        // length can land inside the same tick.
-        Thread.sleep(forTimeInterval: 1.05)
+        // length can land inside the same tick, so the new date is set outright.
+        let file = directory.appendingPathComponent("theme-dark.css")
+        let before = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate]
+                as? Date
+        )
         try write(".hljs{color:#f8f8f8;background:#2b2b2b}")
+        try FileManager.default.setAttributes(
+            [.modificationDate: before.addingTimeInterval(5)], ofItemAtPath: file.path
+        )
 
         XCTAssertEqual(loader.theme(isDark: true)?.background, "#2b2b2b")
     }
