@@ -291,9 +291,6 @@ final class FilePickerPresenterTests: XCTestCase {
 
     // MARK: - Keeping the index
 
-    /// Poll rather than sleep a fixed time: the walk is a detached task and its
-    /// duration is the filesystem's business, not this test's.
-    @MainActor
     /// Wait for the walk to have *finished*, not merely to have reported a
     /// count.
     ///
@@ -302,12 +299,10 @@ final class FilePickerPresenterTests: XCTestCase {
     /// presenter still correctly saying it is indexing — a race that was
     /// always present and only became reliable once the store stopped sharing
     /// the main actor.
-    private func waitForIndex(_ presenter: FilePickerPresenter) async throws {
-        for _ in 0..<400 {
-            if presenter.indexedCount > 0, !presenter.isIndexing { return }
-            try await Task.sleep(nanoseconds: 5_000_000)
+    private func waitForIndex(_ presenter: FilePickerPresenter) async {
+        await settleAsync("the index to land", on: presenter) {
+            presenter.indexedCount > 0 && !presenter.isIndexing
         }
-        XCTFail("the index never landed")
     }
 
     @discardableResult
@@ -327,7 +322,7 @@ final class FilePickerPresenterTests: XCTestCase {
         presenter.rootProvider = { self.dir }
 
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
         XCTAssertFalse(presenter.isIndexing)
         presenter.dismiss()
 
@@ -353,7 +348,7 @@ final class FilePickerPresenterTests: XCTestCase {
         presenter.rootProvider = { self.dir }
 
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
         presenter.dismiss()
 
         // A file appearing after the walk is deliberately not found: noticing
@@ -385,7 +380,7 @@ final class FilePickerPresenterTests: XCTestCase {
         presenter.present()
         presenter.dismiss()
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
 
         // The provider is asked per open — that is by design — but only one walk
         // may be in flight for a root at a time.
@@ -404,12 +399,12 @@ final class FilePickerPresenterTests: XCTestCase {
         let presenter = FilePickerPresenter()
         presenter.rootProvider = { self.dir }
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
         presenter.dismiss()
 
         presenter.rootProvider = { other }
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
         presenter.dismiss()
 
         presenter.rootProvider = { self.dir }
@@ -432,7 +427,7 @@ final class FilePickerPresenterTests: XCTestCase {
         let presenter = FilePickerPresenter()
         presenter.rootProvider = { self.dir }
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
         presenter.dismiss()
 
         presenter.rootProvider = { other }
@@ -450,13 +445,15 @@ final class FilePickerPresenterTests: XCTestCase {
         let presenter = FilePickerPresenter()
         presenter.rootProvider = { self.dir }
         presenter.present()
-        try await waitForIndex(presenter)
+        await waitForIndex(presenter)
         presenter.dismiss()
 
         presenter.present()
         presenter.query = "usermodel"
-        // One turn for the filter task, which is off the main actor.
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // The filter ranks off the main actor and publishes when it lands.
+        await settleAsync("the filter to land", on: presenter) {
+            !presenter.rows.isEmpty
+        }
 
         XCTAssertEqual(
             presenter.rows.map(\.relativePath), ["user_model.swift"]
@@ -486,19 +483,6 @@ final class FilePickerPresenterTests: XCTestCase {
         XCTAssertEqual(p.query, "create")
     }
 
-    /// Spin the main loop until a condition holds. Expanding reads a directory
-    /// off the main actor, so a tree arrives over several passes rather than in
-    /// the call that asked for it.
-    private func settle(
-        _ description: String, until condition: () -> Bool
-    ) {
-        let deadline = Date().addingTimeInterval(2)
-        while !condition(), Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-        }
-        XCTAssertTrue(condition(), "timed out waiting for \(description)")
-    }
-
     /// **The whole point of the Browse tab.** The folders a reader opened are
     /// still open, and they are there on the pass that draws the panel rather
     /// than filling in afterwards — the directories that were read are restored
@@ -512,11 +496,11 @@ final class FilePickerPresenterTests: XCTestCase {
         let p = opened(owner: "one", root: dir)
         p.selectMode(.browse)
 
-        settle("the root to be read") { p.treeRows.count > 1 }
+        settle("the root to be read", on: p) { p.treeRows.count > 1 }
         p.moveTreeSelection(by: 1)
         XCTAssertEqual(p.treeRows[p.treeSelectedIndex].path, root + "/app")
         p.expandSelectedTreeRow()
-        settle("app to be read") { p.treeRows.count > 2 }
+        settle("app to be read", on: p) { p.treeRows.count > 2 }
 
         p.dismiss()
         p.present()
@@ -550,7 +534,7 @@ final class FilePickerPresenterTests: XCTestCase {
         // used to leave the tree empty for good: the walk finishing refreshed
         // the ranked list instead of the tree.
         p.query = "userthing"
-        settle("the filter to land") { p.treeRows.count > 1 }
+        settle("the filter to land", on: p) { p.treeRows.count > 1 }
         let filtered = p.treeRows.map(\.path)
         XCTAssertFalse(
             filtered.contains { $0.hasSuffix("unrelated.md") },
@@ -559,7 +543,7 @@ final class FilePickerPresenterTests: XCTestCase {
 
         p.dismiss()
         p.present()
-        settle("the filter to be reapplied") { p.treeRows.count > 1 }
+        settle("the filter to be reapplied", on: p) { p.treeRows.count > 1 }
 
         XCTAssertEqual(p.treeRows.map(\.path), filtered)
         XCTAssertEqual(p.query, "userthing")
@@ -590,7 +574,7 @@ final class FilePickerPresenterTests: XCTestCase {
         let p = opened(owner: "one", root: dir)
         p.selectMode(.browse)
         p.query = "userthing"
-        settle("the corpus to answer once") { p.treeRows.count > 1 }
+        settle("the corpus to answer once", on: p) { p.treeRows.count > 1 }
         XCTAssertFalse(
             p.treeRows.contains { $0.path.hasSuffix("unrelated.md") },
             "precondition: the filter is actually filtering"
@@ -624,12 +608,14 @@ final class FilePickerPresenterTests: XCTestCase {
 
         let p = opened(owner: "one", root: dir)
         p.selectMode(.browse)
-        settle("the root to be read") { p.treeRows.count > 1 }
+        settle("the root to be read", on: p) { p.treeRows.count > 1 }
         p.noteScrollTop(root + "/app", in: .browse)
         p.dismiss()
 
         p.present()
-        settle("the scroll target to be claimed") { p.scrollTarget != nil }
+        settle("the scroll target to be claimed", on: p) {
+            p.scrollTarget != nil
+        }
 
         XCTAssertEqual(
             p.scrollTarget,
@@ -647,13 +633,15 @@ final class FilePickerPresenterTests: XCTestCase {
 
         let p = opened(owner: "one", root: dir)
         p.selectMode(.browse)
-        settle("the root to be read") { p.treeRows.count > 1 }
+        settle("the root to be read", on: p) { p.treeRows.count > 1 }
         p.moveTreeSelection(by: 1)
         let selected = p.treeRows[p.treeSelectedIndex].path
         p.dismiss()
 
         p.present()
-        settle("the scroll target to be claimed") { p.scrollTarget != nil }
+        settle("the scroll target to be claimed", on: p) {
+            p.scrollTarget != nil
+        }
 
         XCTAssertEqual(p.scrollTarget, .init(mode: .browse, id: selected))
         XCTAssertNotEqual(selected, root)
@@ -668,12 +656,14 @@ final class FilePickerPresenterTests: XCTestCase {
 
         let p = opened(owner: "one", root: dir)
         p.query = "userthing"
-        settle("the scan to land") { !p.rows.isEmpty }
+        settle("the scan to land", on: p) { !p.rows.isEmpty }
         p.noteScrollTop(wanted, in: .search)
         p.dismiss()
 
         p.present()
-        settle("the scroll target to be claimed") { p.scrollTarget != nil }
+        settle("the scroll target to be claimed", on: p) {
+            p.scrollTarget != nil
+        }
 
         XCTAssertEqual(p.scrollTarget, .init(mode: .search, id: wanted))
     }

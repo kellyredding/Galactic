@@ -50,19 +50,6 @@ final class FilePickerRevealTests: XCTestCase {
         return p
     }
 
-    /// Spin the main loop until a condition holds. Expanding reads a directory
-    /// off the main actor, so a tree arrives over several passes rather than in
-    /// the call that asked for it.
-    private func settle(
-        _ description: String, until condition: () -> Bool
-    ) {
-        let deadline = Date().addingTimeInterval(2)
-        while !condition(), Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-        }
-        XCTAssertTrue(condition(), "timed out waiting for \(description)")
-    }
-
     // MARK: - Landing on the file
 
     func testRevealingExpandsDownToTheFileAndSelectsIt() throws {
@@ -72,7 +59,7 @@ final class FilePickerRevealTests: XCTestCase {
 
         p.reveal(file: file, rootedAt: dir)
 
-        settle("the chain to open") {
+        settle("the chain to open", on: p) {
             p.treeRows.contains { $0.path == root + "/app/models/user.swift" }
         }
         XCTAssertEqual(p.mode, .browse)
@@ -91,7 +78,7 @@ final class FilePickerRevealTests: XCTestCase {
 
         p.reveal(file: file, rootedAt: dir)
 
-        settle("the scroll to be claimed") { p.scrollTarget != nil }
+        settle("the scroll to be claimed", on: p) { p.scrollTarget != nil }
         XCTAssertEqual(
             p.scrollTarget,
             .init(mode: .browse, id: root + "/app/models/user.swift")
@@ -119,19 +106,19 @@ final class FilePickerRevealTests: XCTestCase {
         let root = FilePaths.canonical(dir)
         let p = opened(root: dir)
         p.selectMode(.browse)
-        settle("the root to be read") { p.treeRows.count > 1 }
+        settle("the root to be read", on: p) { p.treeRows.count > 1 }
         let other = try XCTUnwrap(
             p.treeRows.first { $0.path == root + "/other" }
         )
         p.selectTreeRow(other)
         p.expandSelectedTreeRow()
-        settle("other to be read") {
+        settle("other to be read", on: p) {
             p.treeRows.contains { $0.path == root + "/other/keep.swift" }
         }
 
         p.reveal(file: file, rootedAt: dir)
 
-        settle("the chain to open") {
+        settle("the chain to open", on: p) {
             p.treeRows.contains { $0.path == root + "/app/models/user.swift" }
         }
         XCTAssertTrue(
@@ -154,9 +141,9 @@ final class FilePickerRevealTests: XCTestCase {
         p.reveal(file: file, rootedAt: dir)
 
         XCTAssertEqual(reported?.path, dir.path)
-        settle("the chain to open") {
+        settle("the chain to open", on: p) {
             p.treeRows.contains {
-                $0.path == FilePaths.canonical(dir) + "/outer/app/user.swift"
+                $0.path == FilePaths.canonical(self.dir) + "/outer/app/user.swift"
             }
         }
     }
@@ -185,12 +172,12 @@ final class FilePickerRevealTests: XCTestCase {
         let p = opened(root: dir)
         p.selectMode(.browse)
         p.query = "user"
-        settle("the filter to land") {
+        settle("the filter to land", on: p) {
             p.treeRows.contains { !$0.matchedOffsets.isEmpty }
         }
 
         p.reveal(file: file, rootedAt: dir)
-        settle("the chain to open") {
+        settle("the chain to open", on: p) {
             p.treeRows.contains { $0.path == root + "/app/models/user.swift" }
         }
 
@@ -234,7 +221,7 @@ final class FilePickerRevealTests: XCTestCase {
             rootedAt: dir
         )
 
-        settle("the chain through the link to open") {
+        settle("the chain through the link to open", on: p) {
             p.treeRows.contains {
                 $0.path == root + "/linked/models/user.swift"
             }
