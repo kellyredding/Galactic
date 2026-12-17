@@ -800,6 +800,8 @@ public actor FileCorpusStore {
     public func stopIndexing(canonicalRoot root: String) async {
         guard let catalog else { return }
         watchers.removeValue(forKey: root)?.stop()
+        replaysOpen.remove(root)
+        deliveredEventIDs[root] = nil
         let shards = catalog.shards(forRoot: root)
         catalog.forget(root: root)
         // A root and the subtrees it was answering for go together: published
@@ -1875,9 +1877,11 @@ public actor FileCorpusStore {
         return (created, removed)
     }
 
+    /// - Parameter deliveredThrough: the newest event id the batch carried,
+    ///   from the live stream only. A position save may claim it once applied.
     public func apply(
         created: [Appearance], removed: [String], rescan: [String],
-        canonicalRoot root: String
+        canonicalRoot root: String, deliveredThrough eventID: UInt64? = nil
     ) {
         guard roots[root] != nil else { return }
         for path in rescan {
@@ -1889,6 +1893,11 @@ public actor FileCorpusStore {
         }
         if !removed.isEmpty { noteRemoved(removed, canonicalRoot: root) }
         if !created.isEmpty { noteCreated(created, canonicalRoot: root) }
+        // The since-now value is what a stream reports before its first event
+        // (read from the header), and is no position.
+        if let eventID, eventID != 0, eventID != FileIndexWatcher.sinceNow {
+            deliveredEventIDs[root] = max(deliveredEventIDs[root] ?? 0, eventID)
+        }
     }
 
     // MARK: - Paths the host wrote
@@ -1974,10 +1983,27 @@ public actor FileCorpusStore {
             created: created, removed: removed, rescan: rescan,
             canonicalRoot: root
         )
+        replaysOpen.remove(root)
         advanceUntouchedShards(canonicalRoot: root, to: horizon)
     }
 
-    /// Carry every shard the replay did not mention up to `horizon`.
+    /// Apply what a replay sent before it ran out of time, and treat the rest
+    /// of its history as lost track: it will never be read.
+    public func abandonReplay(
+        created: [Appearance], removed: [String], rescan: [String],
+        canonicalRoot root: String
+    ) {
+        apply(
+            created: created, removed: removed, rescan: rescan,
+            canonicalRoot: root
+        )
+        replaysOpen.remove(root)
+        guard roots[root] != nil else { return }
+        markRootDirty(canonicalRoot: root, reason: "replay-unfinished")
+    }
+
+    /// Carry every shard the replay did not mention up to `horizon`, and
+    /// return the shards held back only for changes not yet saved.
     ///
     /// Dirty and walking shards are skipped, and that skip *is* the definition
     /// of "untouched" — applying the replay marked everything it mentioned, so
@@ -1985,24 +2011,36 @@ public actor FileCorpusStore {
     /// marked is skipped for the same reason, which is why the flag is read from
     /// the catalog row rather than only from memory.
     ///
+    /// A shard with overlay entries or removal bits is skipped too: they live
+    /// only in this process, and a relaunch replays nothing behind a position.
+    ///
     /// Without this a shard taken off the refresh rotation keeps the position it
     /// had when it was last walked, forever, and the root replays from it on
     /// every launch.
-    func advanceUntouchedShards(canonicalRoot root: String, to horizon: UInt64) {
-        guard let catalog, let state = roots[root] else { return }
-        guard let uuid = FileIndexWatcher.volumeUUID(for: root) else { return }
+    @discardableResult
+    func advanceUntouchedShards(canonicalRoot root: String, to horizon: UInt64)
+        -> [FileIndexCatalog.Shard]
+    {
+        guard let catalog, let state = roots[root] else { return [] }
+        guard let uuid = FileIndexWatcher.volumeUUID(for: root) else { return [] }
+        let unsaved = Self.shardsWithUnsavedChanges(in: state)
         var advanced = 0
+        var heldBack: [FileIndexCatalog.Shard] = []
         for shard in catalog.shards(forRoot: root) {
             if shard.dirty { continue }
             if state.dirtyShards.contains(shard.name) { continue }
             if state.walkingShards.contains(shard.name) { continue }
             if let recorded = shard.eventsID, recorded >= horizon { continue }
+            if unsaved.contains(shard.name) {
+                heldBack.append(shard)
+                continue
+            }
             catalog.advanceEventPosition(
                 root: root, name: shard.name, uuid: uuid, id: horizon
             )
             advanced += 1
         }
-        guard advanced > 0 else { return }
+        guard advanced > 0 else { return heldBack }
         log.record(
             "watch",
             [
@@ -2010,8 +2048,47 @@ public actor FileCorpusStore {
                 ("root", root),
                 ("shards", "\(advanced)"),
                 ("to", "\(horizon)"),
+                ("held", "\(heldBack.count)"),
             ]
         )
+        return heldBack
+    }
+
+    /// Shards holding changes only this process knows about.
+    private static func shardsWithUnsavedChanges(in state: RootState) -> Set<String> {
+        var names = Set(state.added.keys.map(shardName(covering:)))
+        for (name, bits) in state.removed where bits.contains(where: { $0 != 0 }) {
+            names.insert(name)
+        }
+        return names
+    }
+
+    // MARK: - Saving positions while live
+
+    /// The newest live event id applied, per root; kept outside `roots` so
+    /// recording one per delivery does not republish the index.
+    private var deliveredEventIDs: [String: UInt64] = [:]
+
+    /// Roots whose replay has not concluded. A position saved meanwhile would
+    /// pass history that is still buffered and not yet applied.
+    private var replaysOpen: Set<String> = []
+
+    /// Save the newest applied live event as the position of every shard with
+    /// nothing unsaved. Nothing before the first live event or during a replay.
+    func savePositions(canonicalRoot root: String) {
+        guard !replaysOpen.contains(root),
+            let delivered = deliveredEventIDs[root]
+        else { return }
+        let heldBack = advanceUntouchedShards(canonicalRoot: root, to: delivered)
+        // Held past what a launch replays, it only forces that launch to skip;
+        // and nothing else walks a private folder, so walk it now.
+        for shard in heldBack {
+            guard let recorded = shard.eventsID,
+                FileIndexWatcher.launchStart(recorded: recorded, current: delivered)
+                    == .fromNowRewalking
+            else { continue }
+            mark(shard.name, root: root, reason: "unsaved-past-replay")
+        }
     }
 
     // MARK: - Watching
@@ -2095,13 +2172,60 @@ public actor FileCorpusStore {
                 uuid == FileIndexWatcher.volumeUUID(for: root)
             else { return nil }
             return shard.eventsID
+        }.min()
+        let current = FileIndexWatcher.currentEventID()
+        switch FileIndexWatcher.launchStart(recorded: recorded, current: current) {
+        case .replay(let since):
+            if watcher.start(since: since) {
+                replaysOpen.insert(root)
+            } else {
+                markRootDirty(canonicalRoot: root, reason: "replay-unstarted")
+            }
+        case .fromNow:
+            watcher.start(since: nil)
+            if let recorded {
+                logReplaySkipped(
+                    root, recorded: recorded, current: current, why: "ids-went-back"
+                )
+            }
+        case .fromNowRewalking:
+            watcher.start(since: nil)
+            logReplaySkipped(
+                root, recorded: recorded ?? 0, current: current, why: "too-much-history"
+            )
+            catchUpAfterSkippedReplay(canonicalRoot: root)
         }
-        watcher.start(since: recorded?.min())
+    }
+
+    /// What a replay too long to read leaves owed: every shard but the private
+    /// ones is marked, and the sweep walks them oldest first.
+    private func catchUpAfterSkippedReplay(canonicalRoot root: String) {
+        // The host's active folders get their reconciler pass here, ahead of
+        // the sweep, once there is one.
+        markRootDirty(canonicalRoot: root, reason: "replay-skipped")
+    }
+
+    private func logReplaySkipped(
+        _ root: String, recorded: UInt64, current: UInt64, why: String
+    ) {
+        log.record(
+            "watch",
+            [
+                ("event", "replay-skipped"),
+                ("root", root),
+                ("reason", why),
+                ("recorded", "\(recorded)"),
+                ("current", "\(current)"),
+                ("limit", "\(FileIndexWatcher.replayEventLimit)"),
+            ]
+        )
     }
 
     public func stopWatching() {
         for watcher in watchers.values { watcher.stop() }
         watchers.removeAll()
+        replaysOpen.removeAll()
+        deliveredEventIDs.removeAll()
     }
 
     func isWatching(canonicalRoot root: String) -> Bool {

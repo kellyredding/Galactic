@@ -296,4 +296,205 @@ final class FileIndexPositionTests: FileIndexIsolatedTestCase {
                 + "same place as this one"
         )
     }
+
+    // MARK: - Saving positions while live
+
+    /// Every shard's position rewritten outright, as an older launch left it.
+    private func setPositions(_ id: UInt64, in catalog: FileIndexCatalog) {
+        let uuid = FileIndexWatcher.volumeUUID(for: canonical)
+        for shard in catalog.shards(forRoot: canonical) {
+            catalog.record(
+                root: canonical, name: shard.name, generation: shard.generation,
+                entryCount: shard.entryCount, eventsUUID: uuid, eventsID: id
+            )
+        }
+    }
+
+    private func positions(in catalog: FileIndexCatalog) -> [String: UInt64] {
+        var found: [String: UInt64] = [:]
+        for shard in catalog.shards(forRoot: canonical) {
+            found[shard.name] = shard.eventsID
+        }
+        return found
+    }
+
+    private func deliver(
+        created: [String] = [], removed: [String] = [], through id: UInt64
+    ) async {
+        await FileCorpusStore.shared.apply(
+            created: FileCorpusStore.classify(created).created, removed: removed,
+            rescan: [], canonicalRoot: canonical, deliveredThrough: id
+        )
+    }
+
+    func testNothingIsSavedBeforeTheLiveStreamDeliversAnEvent() async throws {
+        try touch("one/a.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+
+        await FileCorpusStore.shared.savePositions(canonicalRoot: canonical)
+
+        XCTAssertEqual(positions(in: catalog), ["": 5, "one": 5])
+    }
+
+    /// What a stream reports before its first event is not an event.
+    func testTheSinceNowValueIsNeverSaved() async throws {
+        try touch("one/a.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+
+        await deliver(through: FileIndexWatcher.sinceNow)
+        await FileCorpusStore.shared.savePositions(canonicalRoot: canonical)
+
+        XCTAssertEqual(positions(in: catalog), ["": 5, "one": 5])
+    }
+
+    func testAShardWithNothingUnsavedTakesTheNewestEvent() async throws {
+        try touch("one/a.swift")
+        try touch("two/b.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+
+        await deliver(through: 8_000)
+        await deliver(through: 9_000)
+        await deliver(through: 7_000)
+        await FileCorpusStore.shared.savePositions(canonicalRoot: canonical)
+
+        XCTAssertEqual(positions(in: catalog), ["": 9_000, "one": 9_000, "two": 9_000])
+    }
+
+    /// A new file lives only in this process until its shard is walked. Past
+    /// it, a relaunch would never replay it.
+    func testAShardHoldingANewFileKeepsItsPosition() async throws {
+        try touch("busy/seed.swift")
+        try touch("quiet/seed.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+        try touch("busy/new.swift")
+
+        await deliver(created: [root.appendingPathComponent("busy/new.swift").path], through: 9_000)
+        await FileCorpusStore.shared.savePositions(canonicalRoot: canonical)
+
+        XCTAssertEqual(positions(in: catalog), ["": 9_000, "busy": 5, "quiet": 9_000])
+    }
+
+    func testAShardHoldingARemovalKeepsItsPosition() async throws {
+        let doomed = root.appendingPathComponent("gone/old.swift")
+        try touch("gone/old.swift")
+        try touch("quiet/seed.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+        try FileManager.default.removeItem(at: doomed)
+
+        await deliver(removed: [doomed.path], through: 9_000)
+        await FileCorpusStore.shared.savePositions(canonicalRoot: canonical)
+
+        XCTAssertEqual(positions(in: catalog), ["": 9_000, "gone": 5, "quiet": 9_000])
+    }
+
+    /// Held back past what a launch would replay, a shard's position only
+    /// forces the next launch to skip its replay, and a private folder's
+    /// overlay would never be folded in. So it is walked instead.
+    func testAHeldShardPastTheReplayWindowIsMarkedForAWalk() async throws {
+        try touch("busy/seed.swift")
+        try touch("quiet/seed.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+        try touch("busy/new.swift")
+
+        await deliver(
+            created: [root.appendingPathComponent("busy/new.swift").path],
+            through: 5 + FileIndexWatcher.replayEventLimit + 1
+        )
+        await FileCorpusStore.shared.savePositions(canonicalRoot: canonical)
+
+        let dirty = catalog.shards(forRoot: canonical).filter(\.dirty).map(\.name)
+        XCTAssertEqual(dirty, ["busy"])
+    }
+
+    /// The replay's own end obeys the same rule: what it applied to the
+    /// overlay is not yet saved.
+    func testTheEndOfAReplayHoldsBackAnUnsavedShard() async throws {
+        try touch("busy/seed.swift")
+        try touch("quiet/seed.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+        try touch("busy/new.swift")
+
+        await FileCorpusStore.shared.applyReplay(
+            created: FileCorpusStore.classify(
+                [root.appendingPathComponent("busy/new.swift").path]
+            ).created,
+            removed: [], rescan: [], canonicalRoot: canonical, horizon: 9_000
+        )
+
+        XCTAssertEqual(positions(in: catalog), ["": 9_000, "busy": 5, "quiet": 9_000])
+    }
+
+    /// History the replay never read is lost track, and answered the same way.
+    func testAnAbandonedReplayMarksTheRootForAWalk() async throws {
+        try touch("one/a.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(5, in: catalog)
+
+        await FileCorpusStore.shared.abandonReplay(
+            created: [], removed: [], rescan: [], canonicalRoot: canonical
+        )
+
+        XCTAssertEqual(
+            catalog.shards(forRoot: canonical).filter(\.dirty).map(\.name), ["", "one"]
+        )
+        XCTAssertEqual(positions(in: catalog), ["": 5, "one": 5])
+    }
+
+    // MARK: - The launch rule, at a real launch
+
+    private func relaunchWatching() async -> FileIndexWatcher? {
+        await FileCorpusStore.shared.forgetAll()
+        FileCorpusStore.watchesForChanges = true
+        await indexRoot()
+        return await FileCorpusStore.shared.watcher(forCanonicalRoot: canonical)
+    }
+
+    func testTooMuchHistoryStartsFromNowAndMarksTheRoot() async throws {
+        try touch("one/a.swift")
+        await indexRoot()
+        let current = FileIndexWatcher.currentEventID()
+        let limit = FileIndexWatcher.replayEventLimit
+        guard current > limit + 1_000 else {
+            throw XCTSkip("this machine's event ids have not passed the limit yet")
+        }
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(current - limit - 1_000, in: catalog)
+
+        let watcher = await relaunchWatching()
+
+        XCTAssertEqual(watcher?.liveStarted, true)
+        XCTAssertNil(watcher?.replayingFrom, "an hour's history was read anyway")
+        XCTAssertEqual(
+            catalog.shards(forRoot: canonical).filter(\.dirty).map(\.name), ["", "one"],
+            "a skipped replay left its gap unwalked"
+        )
+    }
+
+    func testAPositionAheadOfNowStartsFromNowAndMarksNothing() async throws {
+        try touch("one/a.swift")
+        await indexRoot()
+        let catalog = try XCTUnwrap(FileIndexCatalog())
+        setPositions(FileIndexWatcher.currentEventID() + 1_000_000_000, in: catalog)
+
+        let watcher = await relaunchWatching()
+
+        XCTAssertEqual(watcher?.liveStarted, true)
+        XCTAssertNil(watcher?.replayingFrom)
+        XCTAssertEqual(catalog.shards(forRoot: canonical).filter(\.dirty).map(\.name), [])
+    }
 }

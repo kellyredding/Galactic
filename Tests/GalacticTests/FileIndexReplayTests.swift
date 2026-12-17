@@ -125,4 +125,44 @@ final class FileIndexReplayTests: XCTestCase {
         )
         XCTAssertLessThanOrEqual(FileIndexWatcher.replayCeiling, 120)
     }
+
+    // MARK: - Whether a launch replays at all
+
+    /// Six of sixteen launches hit the ceiling reading the whole system's
+    /// history since the oldest position, so a long gap is walked, not read.
+    func testTheLaunchRule() {
+        let limit: UInt64 = 1_000
+        let cases: [(UInt64?, UInt64, FileIndexWatcher.LaunchStart, String)] = [
+            (nil, 5_000, .fromNow, "no position to replay from"),
+            (5_000, 5_000, .replay(since: 5_000), "nothing has happened since"),
+            (4_000, 5_000, .replay(since: 4_000), "exactly the limit is still read"),
+            (3_999, 5_000, .fromNowRewalking, "one past the limit is walked instead"),
+            (1, 5_000, .fromNowRewalking, "a day-old position"),
+            (5_001, 5_000, .fromNow, "ids went back: the position names nothing"),
+            (UInt64.max - 1, 5_000, .fromNow, "far ahead is the same as just ahead"),
+        ]
+        for (recorded, current, expected, why) in cases {
+            XCTAssertEqual(
+                FileIndexWatcher.launchStart(
+                    recorded: recorded, current: current, limit: limit
+                ),
+                expected, why
+            )
+        }
+    }
+
+    /// The limit is a span of system-wide ids, not of time: about an hour at
+    /// the rate measured on macOS 26.
+    func testTheLimitIsAboutAnHourOfEventsAtTheMeasuredRate() {
+        let hour = 1_516.0 * 3_600
+        let limit = Double(FileIndexWatcher.replayEventLimit)
+        XCTAssertGreaterThan(limit, hour * 0.9)
+        XCTAssertLessThan(limit, hour * 1.1)
+    }
+
+    /// Often enough that a quit loses minutes of position, not a session's.
+    func testAPositionIsSavedEveryFewMinutes() {
+        XCTAssertGreaterThanOrEqual(FileIndexWatcher.positionSaveInterval, 60)
+        XCTAssertLessThanOrEqual(FileIndexWatcher.positionSaveInterval, 600)
+    }
 }

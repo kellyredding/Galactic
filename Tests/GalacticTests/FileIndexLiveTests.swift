@@ -258,16 +258,34 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
     /// Deferred, so a burst lands as one group, and short enough to leave the
     /// ten-second poll above most of its time for the service's own delay.
     func testTheStreamDefersAndItsLatencyFitsTheLivePoll() {
-        let flags = FileIndexWatcher.createFlags
-        XCTAssertEqual(
-            flags & FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer), 0,
-            "the first event after a quiet spell is delivered alone"
-        )
+        for flags in [FileIndexWatcher.liveFlags, FileIndexWatcher.historyFlags] {
+            XCTAssertEqual(
+                flags & FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer), 0,
+                "the first event after a quiet spell is delivered alone"
+            )
+        }
         XCTAssertNotEqual(
-            flags & FSEventStreamCreateFlags(kFSEventStreamCreateFlagFullHistory), 0,
+            FileIndexWatcher.historyFlags
+                & FSEventStreamCreateFlags(kFSEventStreamCreateFlagFullHistory), 0,
             "a replay can start mid-chunk without full history"
         )
         XCTAssertLessThanOrEqual(FileIndexWatcher.latency, 10.0 / 4)
+    }
+
+    /// A watched root's live stream starts from now even when it has history
+    /// to replay, so a change waits on no replay to arrive.
+    func testTheLiveStreamStartsBesideTheReplay() async throws {
+        FileCorpusStore.watchesForChanges = true
+        try touch("src/seed.swift")
+        await indexRoot()
+        await FileCorpusStore.shared.forgetAll()
+        await indexRoot()
+
+        let watcher = await FileCorpusStore.shared.watcher(forCanonicalRoot: canonical)
+        XCTAssertEqual(watcher?.liveStarted, true, "the live stream did not start")
+        XCTAssertNotNil(
+            watcher?.replayingFrom, "a root walked a moment ago had nothing to replay"
+        )
     }
 }
 
