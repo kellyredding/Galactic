@@ -352,7 +352,7 @@ public final class FileIndexWatcher: @unchecked Sendable {
         return result
     }
 
-    private static func isFiltered(
+    static func isFiltered(
         _ path: String, root: String, exclusions: [String], skipList: Set<String>
     ) -> Bool {
         for excluded in exclusions

@@ -1891,6 +1891,76 @@ public actor FileCorpusStore {
         if !created.isEmpty { noteCreated(created, canonicalRoot: root) }
     }
 
+    // MARK: - Paths the host wrote
+
+    /// Paths the host just wrote or removed, filed under the longest held root
+    /// now, not when the stream reports them (measured 12 to 16 s late).
+    nonisolated public func pathsChanged(_ paths: [String]) {
+        Task { await pathsChangedNow(paths) }
+    }
+
+    /// `pathsChanged`, finished before it returns.
+    nonisolated func pathsChangedNow(_ paths: [String]) async {
+        let classified = Self.classify(paths.compactMap(Self.canonicalEntry))
+        await applyWritten(created: classified.created, removed: classified.removed)
+    }
+
+    /// The path with its folder resolved; a link at the end stays itself, as
+    /// the walk records it.
+    nonisolated static func canonicalEntry(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard url.pathComponents.count > 1 else { return nil }
+        let parent = canonicalAllowingMissing(url.deletingLastPathComponent().path)
+        return (parent == "/" ? "" : parent) + "/" + url.lastPathComponent
+    }
+
+    private func applyWritten(created: [Appearance], removed: [String]) {
+        var batches: [String: (created: [Appearance], removed: [String])] = [:]
+        for appearance in created {
+            guard let root = heldRoot(containing: appearance.path) else { continue }
+            batches[root, default: ([], [])].created.append(appearance)
+        }
+        for path in removed {
+            guard let root = heldRoot(containing: path) else { continue }
+            batches[root, default: ([], [])].removed.append(path)
+        }
+        var applied = 0
+        for (root, batch) in batches {
+            let exclusions = exclusions(forCanonicalRoot: root)
+            let skipList = skipListForEvents(canonicalRoot: root)
+            let refused = { (path: String) in
+                FileIndexWatcher.isFiltered(
+                    path, root: root, exclusions: exclusions, skipList: skipList
+                )
+            }
+            let kept = (
+                created: batch.created.filter { !refused($0.path) },
+                removed: batch.removed.filter { !refused($0) }
+            )
+            applied += kept.created.count + kept.removed.count
+            apply(
+                created: kept.created, removed: kept.removed, rescan: [],
+                canonicalRoot: root
+            )
+        }
+        log.record(
+            "watch",
+            [
+                ("event", "host-paths"),
+                ("paths", "\(created.count + removed.count)"),
+                ("applied", "\(applied)"),
+            ]
+        )
+    }
+
+    /// The longest root this process holds that `path` falls under.
+    private func heldRoot(containing path: String) -> String? {
+        roots.keys
+            .filter { FilePaths.relative(path, under: $0) != nil }
+            .max { $0.count < $1.count }
+    }
+
     /// Apply a completed replay, then record how far the rest of the root got.
     ///
     /// One call so the ordering is not a caller's problem: the replay has to be
@@ -1979,6 +2049,17 @@ public actor FileCorpusStore {
         return kept
     }
 
+    /// The folders a stream on `root` leaves out: the running stream's own, or
+    /// those one started now would be given.
+    private func exclusions(forCanonicalRoot root: String) -> [String] {
+        if let watcher = watchers[root] { return watcher.exclusions }
+        return Self.streamExclusions(
+            Self.watchExclusions
+                ?? Self.defaultWatchExclusions(home: NSHomeDirectory()),
+            underCanonicalRoot: root
+        )
+    }
+
     /// `realpath` fails on a folder not made yet, which left a linked prefix
     /// unresolved and the folder outside its root; so resolve what exists.
     private static func canonicalAllowingMissing(_ path: String) -> String {
@@ -1999,12 +2080,9 @@ public actor FileCorpusStore {
     /// running.
     public func watch(canonicalRoot root: String) {
         guard watchers[root] == nil else { return }
-        let candidates =
-            Self.watchExclusions
-            ?? Self.defaultWatchExclusions(home: NSHomeDirectory())
         let watcher = FileIndexWatcher(
             canonicalRoot: root,
-            exclusions: Self.streamExclusions(candidates, underCanonicalRoot: root),
+            exclusions: exclusions(forCanonicalRoot: root),
             skipList: skipListForEvents(canonicalRoot: root)
         )
         watchers[root] = watcher
