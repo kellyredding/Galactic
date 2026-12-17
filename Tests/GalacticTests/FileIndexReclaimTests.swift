@@ -142,6 +142,44 @@ final class FileIndexReclaimTests: FileIndexIsolatedTestCase {
         )
     }
 
+    /// And the file system stops reporting it: the stream used to outlive the
+    /// root, and the sweep kept rotating a name with no shards.
+    func testStoppingARootStopsItsStreamAndItsSweep() async throws {
+        FileCorpusStore.watchesForChanges = true
+        try Data("x".utf8).write(to: root.appendingPathComponent("a_file.swift"))
+        await indexRoot()
+        let watchedBefore = await FileCorpusStore.shared.isWatching(canonicalRoot: canonical)
+        let sweptBefore = await FileIndexRefreshSweep.shared.isSweeping(canonicalRoot: canonical)
+        XCTAssertTrue(watchedBefore, "fixture: the root was never watched")
+        XCTAssertTrue(sweptBefore, "fixture: the root was never swept")
+
+        await FileCorpusStore.shared.stopIndexing(canonicalRoot: canonical)
+
+        let watchedAfter = await FileCorpusStore.shared.isWatching(canonicalRoot: canonical)
+        let sweptAfter = await FileIndexRefreshSweep.shared.isSweeping(canonicalRoot: canonical)
+        XCTAssertFalse(watchedAfter, "the stream outlived the root")
+        XCTAssertFalse(sweptAfter, "the sweep still rotates a root that was stopped")
+    }
+
+    /// Stopping is not a ban: the root indexed again is watched and swept again.
+    func testIndexingAStoppedRootAgainWatchesAndSweepsIt() async throws {
+        FileCorpusStore.watchesForChanges = true
+        try Data("x".utf8).write(to: root.appendingPathComponent("a_file.swift"))
+        await indexRoot()
+        await FileCorpusStore.shared.stopIndexing(canonicalRoot: canonical)
+
+        await indexRoot()
+
+        let watched = await FileCorpusStore.shared.isWatching(canonicalRoot: canonical)
+        let swept = await FileIndexRefreshSweep.shared.isSweeping(canonicalRoot: canonical)
+        XCTAssertTrue(watched, "the root came back without its stream")
+        XCTAssertTrue(swept, "the root came back without its sweep")
+        XCTAssertFalse(
+            FileIndexSnapshot.shared.slices(forCanonicalRoot: canonical).isEmpty,
+            "the root came back without its corpus"
+        )
+    }
+
     /// The catalog file and the lock live alongside the shard directories and
     /// are not directories, so they must be passed over rather than matched.
     func testTheCatalogAndLockAreNotMistakenForOrphans() async throws {

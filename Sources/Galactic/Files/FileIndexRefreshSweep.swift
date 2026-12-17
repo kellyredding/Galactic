@@ -177,6 +177,18 @@ public actor FileIndexRefreshSweep {
         startIfNeeded()
     }
 
+    /// Stop rotating a root that is no longer indexed.
+    public func remove(canonicalRoot root: String) {
+        roots.remove(root)
+        let prefix = Self.inFlightKey(root: root, shard: "")
+        lastWalk = lastWalk.filter { !$0.key.hasPrefix(prefix) }
+        deferralLogged = deferralLogged.filter { !$0.hasPrefix(prefix) }
+    }
+
+    func isSweeping(canonicalRoot root: String) -> Bool {
+        roots.contains(root)
+    }
+
     /// Stop, and wait for whatever was already underway.
     ///
     /// Waiting is the part that matters. A timer on the main run loop could

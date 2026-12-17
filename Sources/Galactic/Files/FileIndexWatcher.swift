@@ -202,7 +202,12 @@ public final class FileIndexWatcher: @unchecked Sendable {
         )
     }
 
-    public func stop() { stopStream() }
+    public func stop() {
+        stopStream()
+        // A replay's idle and ceiling timers are still queued, and would hand
+        // its buffer to whichever root is indexed under this path next.
+        queue.async { [self] in replaying = false }
+    }
 
     private func stopStream() {
         guard let stream else { return }

@@ -794,9 +794,11 @@ public actor FileCorpusStore {
     /// point at.
     ///
     /// Unmapping in this process too, so a picker open in the meantime stops
-    /// answering from a tree the index no longer covers.
-    public func stopIndexing(canonicalRoot root: String) {
+    /// answering from a tree the index no longer covers. The stream and the
+    /// sweep go with it; indexing the root again starts both afresh.
+    public func stopIndexing(canonicalRoot root: String) async {
         guard let catalog else { return }
+        watchers.removeValue(forKey: root)?.stop()
         let shards = catalog.shards(forRoot: root)
         catalog.forget(root: root)
         // A root and the subtrees it was answering for go together: published
@@ -817,6 +819,9 @@ public actor FileCorpusStore {
                 ("reclaimed", "\(reclaimed)"),
             ]
         )
+        // Last, so nothing above is split by the suspension: an index call that
+        // lands in it starts from a root that is already gone.
+        await FileIndexRefreshSweep.shared.remove(canonicalRoot: root)
     }
 
     /// Delete shard directories no root in the catalog answers for.
@@ -1964,6 +1969,10 @@ public actor FileCorpusStore {
     public func stopWatching() {
         for watcher in watchers.values { watcher.stop() }
         watchers.removeAll()
+    }
+
+    func isWatching(canonicalRoot root: String) -> Bool {
+        watchers[root] != nil
     }
 
     /// Drop everything held in memory. For tests.
