@@ -133,11 +133,33 @@ final class FileCorpusBuilderTests: XCTestCase {
 
         let corpus = build()
         XCTAssertTrue(paths(corpus).contains("real.txt"))
-        // The link itself is recorded; what must not happen is descending
-        // through it and finding `loop/loop/loop/real.txt`.
+        // What must not happen is descending through the link and finding
+        // `loop/loop/loop/real.txt`.
         XCTAssertFalse(
             paths(corpus).contains { $0.hasPrefix("loop/loop") },
             "the walk followed a cycle"
+        )
+    }
+
+    /// Crystal installs shards into `lib/`, and each holds a `lib` link back
+    /// at the parent `lib`. The walk must end with exactly what is on disk,
+    /// not a copy of the folder per link, and not an entry for the link itself.
+    func testLinksBackIntoAFolderAboveThemAreLeftOut() throws {
+        try touch("a/lib/x/file.txt")
+        try touch("a/lib/y/file.txt")
+        for shard in ["x", "y"] {
+            try FileManager.default.createSymbolicLink(
+                atPath: root.appendingPathComponent("a/lib/\(shard)/lib").path,
+                withDestinationPath: "../../lib"
+            )
+        }
+
+        XCTAssertEqual(
+            paths(build()),
+            [
+                "a", "a/lib", "a/lib/x", "a/lib/x/file.txt", "a/lib/y",
+                "a/lib/y/file.txt",
+            ]
         )
     }
 

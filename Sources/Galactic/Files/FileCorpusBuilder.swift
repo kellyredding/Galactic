@@ -423,6 +423,11 @@ public enum FileCorpusBuilder {
                         let childPath = Self.join(directory, name)
                         guard stat(childPath, &resolved) == 0 else { continue }
                         childIsDirectory = resolved.st_mode & S_IFMT == S_IFDIR
+                        if childIsDirectory,
+                            Self.leadsBackUp(link: childPath, in: directory)
+                        {
+                            continue
+                        }
                         linkIdentity = DeviceInode(
                             device: resolved.st_dev, inode: resolved.st_ino
                         )
@@ -454,6 +459,22 @@ public enum FileCorpusBuilder {
 
         onProgress(count)
         return writer.finish(root: rootPath)
+    }
+
+    /// Whether a link points at the folder it sits in, or one above it.
+    ///
+    /// Such a link adds nothing the walk has not already met, and it is not
+    /// merely wasted work: Crystal puts a `lib` link inside every installed
+    /// shard pointing back at the parent `lib`, and an entry recorded for it
+    /// makes the reconciler list it as a folder whose contents are all new —
+    /// each of which it adopts, and each of which holds the link again. So it
+    /// is left out of the index rather than recorded and not descended.
+    ///
+    /// A link to somewhere else is still followed; see `visited`.
+    private static func leadsBackUp(link: String, in directory: String) -> Bool {
+        let target = FilePaths.canonical(URL(fileURLWithPath: link))
+        let parent = FilePaths.canonical(URL(fileURLWithPath: directory))
+        return parent == target || FilePaths.relative(parent, under: target) != nil
     }
 
     /// A parent path and a child name, joined without an intermediate array.
