@@ -2,11 +2,11 @@ import XCTest
 
 @testable import Galactic
 
-/// The saved shape, and the older shape it still has to read.
+/// The saved shape.
 ///
 /// Both hosts nest this inside a larger document, and one of them discards the
-/// whole document on any decode failure — so a record from before sets existed
-/// has to read as something, not throw.
+/// whole document on any decode failure — so a record it cannot read has to
+/// read as something, not throw.
 final class FileSetPersistenceTests: XCTestCase {
 
     private func decode(_ json: String) throws -> PersistedFileSetGroup {
@@ -39,17 +39,14 @@ final class FileSetPersistenceTests: XCTestCase {
         XCTAssertEqual(back, group)
     }
 
-    func testARecordFromBeforeSetsReadsAsAGroupOfOneDefault() throws {
+    /// The lone-set shape from before groups is no longer read: it decodes as
+    /// an empty group, which restores to an empty default.
+    func testARecordFromBeforeSetsReadsAsAnEmptyGroup() throws {
         let group = try decode(
             #"{"root":"/work","openPathRows":[["/work/a"]],"selectedPath":"/work/a"}"#
         )
 
-        XCTAssertEqual(group.sets.count, 1)
-        XCTAssertTrue(group.sets[0].isDefault)
-        XCTAssertEqual(group.sets[0].root, "/work")
-        XCTAssertEqual(group.sets[0].openPathRows, [["/work/a"]])
-        XCTAssertEqual(group.sets[0].selectedPath, "/work/a")
-        XCTAssertNil(group.selectedID)
+        XCTAssertEqual(group, PersistedFileSetGroup(sets: [], selectedID: nil))
     }
 
     func testMissingFieldsFallBack() throws {
@@ -73,11 +70,8 @@ final class FileSetPersistenceTests: XCTestCase {
         XCTAssertEqual(set.origin, .user)
     }
 
-    func testAnEmptyRecordIsAnEmptyDefault() throws {
-        let group = try decode("{}")
-
-        XCTAssertEqual(group.sets.count, 1)
-        XCTAssertTrue(group.sets[0].isDefault)
-        XCTAssertEqual(group.sets[0].root, "")
+    func testAnUnreadableSetListIsAnEmptyGroup() throws {
+        XCTAssertEqual(try decode("{}").sets, [])
+        XCTAssertEqual(try decode(#"{"sets":"nope"}"#).sets, [])
     }
 }

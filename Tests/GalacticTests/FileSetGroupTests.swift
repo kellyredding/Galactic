@@ -329,27 +329,6 @@ final class FileSetGroupTests: XCTestCase {
         XCTAssertTrue(group.selected.isDefault)
     }
 
-    /// A record written before sets had names was its owner's only set.
-    func testALoneRecordFromBeforeSetsIsTheDefault() throws {
-        let group = makeGroup()
-        let url = try write("a.swift")
-
-        group.restore(
-            from: PersistedFileSetGroup(
-                sets: [
-                    PersistedFileSet(
-                        root: dir.path, openPathRows: [[url.path]],
-                        selectedPath: url.path
-                    )
-                ],
-                selectedID: nil
-            )
-        )
-
-        XCTAssertEqual(group.sets.count, 1)
-        XCTAssertEqual(group.defaultSet.selectedPath, url.path)
-    }
-
     func testRecordsThatCannotBeTrustedAreSkipped() {
         let group = makeGroup()
 

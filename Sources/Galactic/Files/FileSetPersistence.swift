@@ -57,10 +57,9 @@ public struct PersistedFileSet: Codable, Equatable {
 
 /// What a restore needs to rebuild every set an owner has.
 ///
-/// Reads either shape. A record with `sets` is a group; one without is the lone
-/// set an owner had before sets had names, and is wrapped — so a host's old file
-/// loads with nothing to migrate, and a host whose loader discards the whole
-/// document on any failure never sees one.
+/// A record whose `sets` is missing or unreadable decodes as an empty group
+/// rather than throwing, so a host whose loader discards the whole document on
+/// any failure loses only the sets, and the owner starts on an empty default.
 public struct PersistedFileSetGroup: Codable, Equatable {
     public var sets: [PersistedFileSet]
     public var selectedID: String?
@@ -72,11 +71,6 @@ public struct PersistedFileSetGroup: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        guard c.contains(.sets) else {
-            sets = [try PersistedFileSet(from: decoder)]
-            selectedID = nil
-            return
-        }
         sets = (try? c.decode([PersistedFileSet].self, forKey: .sets)) ?? []
         selectedID =
             (try? c.decodeIfPresent(String.self, forKey: .selectedID)) ?? nil
