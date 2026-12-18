@@ -10,8 +10,6 @@ import Foundation
 public struct PersistedFileSet: Codable, Equatable {
     public var id: String
     public var name: String
-    /// Absent means true: a record written before sets had names was its
-    /// owner's only set.
     public var isDefault: Bool
     public var origin: FileSet.Origin
     public var root: String
