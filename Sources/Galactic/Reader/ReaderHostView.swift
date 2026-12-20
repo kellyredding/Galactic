@@ -119,6 +119,11 @@ public struct ReaderHostView: NSViewRepresentable {
     /// tracking so it stops setting the cursor under the panel.
     public var isCovered: Bool
 
+    /// Called once with the configuration the web view is made from, after
+    /// Galactic's own setup and before the view exists. A host registers what
+    /// only a configuration can take, such as a URL scheme handler.
+    public var configure: ((WKWebViewConfiguration) -> Void)?
+
     public init(
         isDark: Bool,
         reloadToken: AnyHashable,
@@ -132,7 +137,8 @@ public struct ReaderHostView: NSViewRepresentable {
         onAnnotationMessage: ((AnnotationMessage) -> Void)? = nil,
         onLinkActivated: ((URL) -> Void)? = nil,
         landingJS: (() -> String?)? = nil,
-        isInspectable: Bool = false
+        isInspectable: Bool = false,
+        configure: ((WKWebViewConfiguration) -> Void)? = nil
     ) {
         self.isDark = isDark
         self.reloadToken = reloadToken
@@ -147,14 +153,19 @@ public struct ReaderHostView: NSViewRepresentable {
         self.onLinkActivated = onLinkActivated
         self.landingJS = landingJS
         self.isInspectable = isInspectable
+        self.configure = configure
+    }
+
+    func makeConfiguration(_ coordinator: Coordinator) -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        config.installGalaxyFindUserScript()
+        config.userContentController.add(coordinator, name: "annotation")
+        configure?(config)
+        return config
     }
 
     public func makeNSView(context: Context) -> ReaderWebView {
-        let config = WKWebViewConfiguration()
-        config.installGalaxyFindUserScript()
-        config.userContentController.add(
-            context.coordinator, name: "annotation"
-        )
+        let config = makeConfiguration(context.coordinator)
 
         let view = ReaderWebView(frame: .zero, configuration: config)
         // The page paints its own background; without this the web view draws

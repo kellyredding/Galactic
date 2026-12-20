@@ -106,6 +106,25 @@ final class ReaderRecoveryTests: XCTestCase {
         XCTAssertTrue(text.contains("reader page"), "Reload blanked the reader")
     }
 
+    // MARK: - Configuring the web view
+
+    private final class NoopSchemeHandler: NSObject, WKURLSchemeHandler {
+        func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {}
+        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    }
+
+    func testAHostConfiguresTheConfigurationTheWebViewIsMadeFrom() {
+        let handler = NoopSchemeHandler()
+        var host = reader(baseURL: nil)
+        host.configure = { $0.setURLSchemeHandler(handler, forURLScheme: "pages") }
+
+        let config = host.makeConfiguration(host.makeCoordinator())
+
+        XCTAssertTrue(
+            config.urlSchemeHandler(forURLScheme: "pages") as AnyObject === handler
+        )
+    }
+
     // MARK: - The page's process ending
 
     func testAReaderDrawsItsPageAgainWhenItsProcessEnds() async {
