@@ -182,23 +182,34 @@ public final class FileIndexCatalog: @unchecked Sendable {
     /// change in one application visible to the other without either notifying
     /// anything.
     public func skipListDelta() -> (added: Set<String>, removed: Set<String>) {
+        let stored = readSkipList()
+        return (stored.added, stored.removed)
+    }
+
+    /// `skipListDelta`, saying whether every row was read: a failed read
+    /// otherwise looks the same as an empty list.
+    func readSkipList() -> (
+        added: Set<String>, removed: Set<String>, isComplete: Bool
+    ) {
         queue.sync {
             var added: Set<String> = []
             var removed: Set<String> = []
             var statement: OpaquePointer?
             let sql = "SELECT name, skipped FROM global_skip_list"
             guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK
-            else { return (added, removed) }
+            else { return (added, removed, false) }
             defer { sqlite3_finalize(statement) }
-            while sqlite3_step(statement) == SQLITE_ROW {
+            var result = sqlite3_step(statement)
+            while result == SQLITE_ROW {
                 let name = text(statement, 0)
                 if sqlite3_column_int64(statement, 1) == 1 {
                     added.insert(name)
                 } else {
                     removed.insert(name)
                 }
+                result = sqlite3_step(statement)
             }
-            return (added, removed)
+            return (added, removed, result == SQLITE_DONE)
         }
     }
 
