@@ -15,7 +15,7 @@ public enum FilePickerRanking {
     public static let resultLimit = 100
     public static let emptyListLimit = 20
 
-    /// Rank an index against a query.
+    /// Rank a listing against a query.
     ///
     /// Subsequence rather than contiguous terms, which is the opposite of the
     /// cheat sheet's choice and right here for a different corpus: a reader
@@ -46,17 +46,9 @@ public enum FilePickerRanking {
     /// the space in the path is simply one of the gaps the subsequence skips.
     public static func matches(
         _ slices: [FileMatcher.Slice],
-        range: Range<Int>? = nil,
         query: String,
         limit: Int = resultLimit,
         includingDirectories: Bool = false,
-        /// The root being browsed, when it is not the corpus's own.
-        ///
-        /// A subtree of an indexed root is served from that root's shards, so
-        /// the stored path is relative to the root *above* the one on screen —
-        /// browsing `~/projects` out of an index of `~` would otherwise show
-        /// every row prefixed `projects/`.
-        relativeTo browseRoot: String? = nil,
         cancellation: FileMatcher.Cancellation? = nil
     ) -> [FilePickerItem] {
         let prepared = FileMatcher.PreparedQuery(query)
@@ -64,7 +56,6 @@ public enum FilePickerRanking {
 
         let matched = FileMatcher.matches(
             in: slices,
-            range: range,
             query: query,
             limit: limit,
             includingDirectories: includingDirectories,
@@ -76,12 +67,7 @@ public enum FilePickerRanking {
         return matched.map { match in
             let corpus = slices[match.slice].corpus
             let absolute = corpus.path(at: match.index)
-            var relative = corpus.relativePath(at: match.index)
-            if let browseRoot, browseRoot != corpus.root,
-                let trimmed = FilePaths.relative(absolute, under: browseRoot)
-            {
-                relative = trimmed
-            }
+            let relative = corpus.relativePath(at: match.index)
             return FilePickerItem(
                 url: URL(fileURLWithPath: absolute),
                 relativePath: relative,
@@ -135,20 +121,16 @@ extension FilePickerRanking {
     /// Convenience for a single corpus, which is what a test usually has.
     public static func matches(
         _ corpus: FileCorpus,
-        range: Range<Int>? = nil,
         query: String,
         limit: Int = resultLimit,
         includingDirectories: Bool = false,
-        relativeTo browseRoot: String? = nil,
         cancellation: FileMatcher.Cancellation? = nil
     ) -> [FilePickerItem] {
         matches(
             [FileMatcher.Slice(corpus: corpus)],
-            range: range,
             query: query,
             limit: limit,
             includingDirectories: includingDirectories,
-            relativeTo: browseRoot,
             cancellation: cancellation
         )
     }

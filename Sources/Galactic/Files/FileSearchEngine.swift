@@ -88,8 +88,7 @@ public final class FileSearchEngine {
         cancel()
 
         // Swapped rather than set. Cancelling the task alone stops the *await*
-        // and not the loop, which is how one walk once became sixty-three
-        // overlapping passes; poisoning the old flag and installing a fresh one
+        // and not the loop; poisoning the old flag and installing a fresh one
         // means a late run cannot land on a newer query either.
         let cancellation = FileMatcher.Cancellation()
         self.cancellation = cancellation
@@ -277,9 +276,7 @@ public final class FileSearchEngine {
     /// One sequential `forEachEntry` pass per slice. **Not** `relativePath(at:)`
     /// per index: that seeks to the entry's restart point and replays up to 64
     /// front-coded entries, so per-index access is roughly thirty-two times the
-    /// decode work of walking the range once. The same lesson is recorded on
-    /// `FileCorpus.firstIndex(atOrAfter:)`, where the naive form cost "roughly
-    /// twelve hundred decodes" a path.
+    /// decode work of reading them all once.
     private nonisolated static func collectPaths(
         slices: [FileMatcher.Slice],
         cancellation: FileMatcher.Cancellation
@@ -288,13 +285,10 @@ public final class FileSearchEngine {
         for slice in slices {
             if cancellation.isCancelled { return [] }
             let corpus = slice.corpus
-            let range = slice.range ?? 0..<corpus.entryCount
             let prefix = corpus.root
-            corpus.forEachEntry(in: range) { index, bytes in
+            corpus.forEachEntry(in: 0..<corpus.entryCount) { index, bytes in
                 if cancellation.isCancelled { return false }
-                guard !corpus.isDirectory(at: index),
-                    !slice.isRemoved(index)
-                else { return true }
+                guard !corpus.isDirectory(at: index) else { return true }
                 let relative = String(decoding: bytes, as: UTF8.self)
                 paths.append(prefix + "/" + relative)
                 return true

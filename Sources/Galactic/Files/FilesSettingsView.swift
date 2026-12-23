@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// **The value is per-app; the control is not.** Two applications may
 /// legitimately disagree about how much of a file a reader is shown, because
-/// that decides a rendering rather than what the corpus holds. They have no
+/// that decides a rendering rather than what a search reads. They have no
 /// reason to disagree about what the stepper allows, and until now they each
 /// carried their own copy of the answer.
 public struct FilesSettingsView: View {

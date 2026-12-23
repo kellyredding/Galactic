@@ -282,12 +282,12 @@ extension FilesSurface {
 
     /// Where a set's results file lives.
     ///
-    /// Under `~/.galactic` because `.galactic` is in the index's default skip
-    /// list, so the results can never be found by the search that wrote them. A
-    /// host rooted at home would turn up its own results anywhere else under
-    /// `~`, which is why this is not left to one.
+    /// Under `~/.galactic` because `.galactic` is in the default skip list, so
+    /// the results can never be found by the search that wrote them. A host
+    /// rooted at home would turn up its own results anywhere else under `~`,
+    /// which is why this is not left to one.
     public static func searchResultsURL(setID: String) -> URL {
-        FileIndexPaths.root
+        GalacticPaths.root
             .appendingPathComponent("search")
             .appendingPathComponent(setID)
             .appendingPathComponent("Find Results")
@@ -311,6 +311,8 @@ extension FilesSurface {
         let set = currentSet
         searchRuns[set.id] = run
         let url = Self.searchResultsURL(setID: set.id)
+        // Results hold the text of files, so their home is made private first.
+        GalacticPaths.prepare()
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),

@@ -20,42 +20,12 @@ import os
 /// Measured against the same corpus: 443–827 ms becomes 4–8 ms.
 public enum FileMatcher {
 
-    /// One corpus to scan, and the entries in it that no longer exist.
-    ///
-    /// The index is several shards plus a small in-memory corpus of files
-    /// created since the last walk, and removals are recorded as a bitset per
-    /// shard rather than by rewriting one. That keeps a delete O(log n) — find
-    /// the entry, set a bit — instead of rewriting twenty megabytes because
-    /// one file went away.
+    /// One corpus to scan. A listing hands over several.
     public struct Slice {
         public let corpus: FileCorpus
-        /// One bit per entry; set means the entry has been deleted since the
-        /// shard was written. Nil when nothing has been removed.
-        public let removed: [UInt64]?
-        /// The entries worth scanning, when only part of this corpus is in
-        /// scope — browsing a directory inside an already-indexed root.
-        ///
-        /// Per slice rather than one range for all of them, because the shards
-        /// of a root are separate corpora: a subtree lands wholly inside one
-        /// of them and is absent from every other, so a single range applied
-        /// to all would be meaningless.
-        public let range: Range<Int>?
 
-        public init(
-            corpus: FileCorpus, removed: [UInt64]? = nil,
-            range: Range<Int>? = nil
-        ) {
+        public init(corpus: FileCorpus) {
             self.corpus = corpus
-            self.removed = removed
-            self.range = range
-        }
-
-        @inline(__always)
-        func isRemoved(_ index: Int) -> Bool {
-            guard let removed else { return false }
-            let word = index >> 6
-            guard word < removed.count else { return false }
-            return removed[word] & (1 << UInt64(index & 63)) != 0
         }
     }
 
@@ -122,14 +92,10 @@ public enum FileMatcher {
     // MARK: - Entry point
 
     /// - Parameter includingDirectories: whether directory entries can be
-    ///   offered as results. Off by default, and the distinction matters
-    ///   because the two questions have different answers: the corpus holds
-    ///   directories so that re-rooting and path completion can be answered
-    ///   from memory, while a picker that opens files into a reader has
-    ///   nothing to do with a directory row.
+    ///   offered as results. Off by default: a picker that opens files into a
+    ///   reader has nothing to do with a directory row.
     public static func matches(
         in corpus: FileCorpus,
-        range: Range<Int>? = nil,
         query: String,
         limit: Int,
         includingDirectories: Bool = false,
@@ -137,7 +103,6 @@ public enum FileMatcher {
     ) -> [Match] {
         matches(
             in: [Slice(corpus: corpus)],
-            range: range,
             query: query,
             limit: limit,
             includingDirectories: includingDirectories,
@@ -148,13 +113,11 @@ public enum FileMatcher {
     /// Scan several corpora as one.
     ///
     /// Work is flattened into chunks across *all* slices before it is handed
-    /// out, rather than a slice at a time. A root divides into shards of wildly
-    /// different sizes — one holding four hundred thousand entries next to one
-    /// holding nine — and scheduling per slice would leave most workers idle
-    /// waiting for the largest.
+    /// out, rather than a slice at a time. Slices differ wildly in size, and
+    /// scheduling per slice would leave most workers idle waiting for the
+    /// largest.
     public static func matches(
         in slices: [Slice],
-        range: Range<Int>? = nil,
         query: String,
         limit: Int,
         includingDirectories: Bool = false,
@@ -165,10 +128,9 @@ public enum FileMatcher {
 
         var chunks: [(slice: Int, range: Range<Int>)] = []
         for (position, slice) in slices.enumerated() {
-            let scope = slice.range ?? range ?? 0..<slice.corpus.entryCount
-            let bounded = scope.clamped(to: 0..<slice.corpus.entryCount)
-            guard !bounded.isEmpty else { continue }
-            for piece in chunkRanges(of: bounded, in: slice.corpus) {
+            let scope = 0..<slice.corpus.entryCount
+            guard !scope.isEmpty else { continue }
+            for piece in chunkRanges(of: scope, in: slice.corpus) {
                 chunks.append((position, piece))
             }
         }
@@ -301,10 +263,6 @@ public enum FileMatcher {
                     }
                     sinceCheck += 1
 
-                    // Deleted since the shard was written. Checked before
-                    // anything else, because a removed entry must be invisible
-                    // rather than merely ranked low.
-                    if target.isRemoved(index) { return true }
                     if !includingDirectories, corpus.isDirectory(at: index) {
                         return true
                     }
@@ -541,8 +499,8 @@ extension FileMatcher {
     /// greedily on its own, which meant the picker highlighted one alignment
     /// and ranked by another — the same defect twice, and the visible half of
     /// it. Sharing the routine rather than carrying the scan's offsets is
-    /// deliberate: `display` may have been trimmed to a browse root and is
-    /// indexed by character, so the scan's byte positions do not address it.
+    /// deliberate: `display` is indexed by character, so the scan's byte
+    /// positions do not address it.
     public static func highlightOffsets(in display: String, query: PreparedQuery)
         -> [Int]
     {

@@ -364,6 +364,33 @@ final class FileListingTests: XCTestCase {
 
     // MARK: - Policy
 
+    func testSavedSkippedNamesApplyWithoutBeingPassedIn() async throws {
+        try SkippedFolders.skip("vendor")
+        try SkippedFolders.unskip("build")
+        try touch("vendor/dep.rb")
+        try touch("build/out.o")
+        let listing = FileListing(root: root)
+        await rest(listing) { listing.readEverything() }
+
+        XCTAssertEqual(paths(listing), ["build", "build/out.o"])
+    }
+
+    func testFoldersAreMarkedAsFolders() async throws {
+        try touch("src/main.swift")
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("empty"),
+            withIntermediateDirectories: true
+        )
+        let listing = await readWhole()
+
+        let folders = listing.slices.flatMap { slice in
+            (0..<slice.corpus.entryCount)
+                .filter { slice.corpus.isDirectory(at: $0) }
+                .map { slice.corpus.relativePath(at: $0) }
+        }
+        XCTAssertEqual(folders.sorted(), ["empty", "src"])
+    }
+
     func testASkippedNameAppliesToFoldersAndNotFiles() async throws {
         try touch("build/artifact.o")
         try touch("src/build")  // a *file* of the skipped name

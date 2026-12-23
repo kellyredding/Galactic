@@ -213,6 +213,18 @@ final class FilesSurfaceSetsTests: XCTestCase {
         XCTAssertNil(surface.searchRun(forPath: path, setID: group.defaultSet.id))
     }
 
+    func testWritingResultsFirstMakesTheirHomePrivate() {
+        setenv("GALACTIC_HOME", dir.appendingPathComponent("home").path, 1)
+        defer { unsetenv("GALACTIC_HOME") }
+
+        surface.showSearchResults(Self.run)
+
+        let privacy = GalacticPaths.privacyHolds()
+        XCTAssertTrue(privacy.excludedFromBackup)
+        XCTAssertTrue(privacy.spotlightMarker)
+        XCTAssertTrue(privacy.permissions)
+    }
+
     // MARK: - Following the agent
 
     func testTheAgentMovesTheDefaultEvenWhileAnotherSetIsShowing() throws {

@@ -1,14 +1,13 @@
 import Foundation
 
-/// Every indexed path under one root, stored as bytes rather than objects.
+/// Paths under one root, stored as bytes rather than objects.
 ///
 /// ### Why this shape
 ///
-/// The index it replaces held two `String`s and a `URL` per file. Measured on
-/// a 314,108-file tree that is 56 MB for data whose bytes are 38.1 MB, and the
-/// gap is allocator overhead: a Swift `String` is a heap allocation, and an
-/// array of them is a million reference counts to touch every time it is
-/// copied.
+/// Two `String`s and a `URL` per file, measured on a 314,108-file tree, is
+/// 56 MB for data whose bytes are 38.1 MB, and the gap is allocator overhead:
+/// a Swift `String` is a heap allocation, and an array of them is a million
+/// reference counts to touch every time it is copied.
 ///
 /// Here the paths are one contiguous blob and everything else is a flat array
 /// indexed in parallel. Nothing becomes a `String` until a row is drawn.
@@ -19,33 +18,19 @@ import Foundation
 /// stores only how many leading bytes it shares with its predecessor and the
 /// bytes that differ. Measured: **38.1 MB of paths become 8.3 MB**, and
 /// scanning the compressed form costs nothing — 57.7 ms against 57.6 ms flat.
-///
-/// Sorting buys the other half too. Everything beneath a directory is
-/// *contiguous*, so asking for a subtree is two binary searches rather than a
-/// second index — which is why nesting is free, and why indexing `~` means
-/// `~/projects` is already indexed.
-///
-/// ### The form on disk is this form
-///
-/// These bytes are written and mapped back verbatim. Persisting is a write,
-/// loading is an `mmap`, and two applications mapping the same file share one
-/// copy in the page cache. There is deliberately no second representation and
-/// no parse step to go wrong.
 public struct FileCorpus: @unchecked Sendable {
 
     /// How many entries sit between restart points.
     ///
     /// A front-coded record can only be read forwards from a whole one, so
-    /// every 64th entry is stored complete and its offset recorded. That costs
-    /// 4,908 offsets — 20 KB — on this corpus, and buys the two things the
-    /// picker cannot do without: binary search, which is what makes a subtree
-    /// a range, and clean boundaries for parallel scanning.
+    /// every 64th entry is stored complete and its offset recorded, which gives
+    /// a parallel scan clean boundaries.
     static let restartInterval = 64
 
     /// The bytes, and what keeps them alive.
     ///
-    /// Everything below is a typed view into this one block. A walk allocates
-    /// it; a load maps it; nothing copies it. See `FileCorpusImage`.
+    /// Everything below is a typed view into this one block; nothing copies it.
+    /// See `FileCorpusImage`.
     let image: FileCorpusImage
 
     /// `[shared: UInt8][suffixLength: UInt16][suffix bytes]` per entry, in
@@ -68,12 +53,10 @@ public struct FileCorpus: @unchecked Sendable {
 
     /// One bit per entry, set when the entry is a directory.
     ///
-    /// Directories are indexed alongside files because they cost almost
+    /// Directories are listed alongside files because they cost almost
     /// nothing: measured, all 85,033 of them added **0.3 MB** to an 8.3 MB
     /// corpus — a directory path is very nearly the shared prefix of the
-    /// entries beneath it, so front-coding stores it in a few bytes. What they
-    /// buy is re-rooting and path completion answered from memory rather than
-    /// from the disk.
+    /// entries beneath it, so front-coding stores it in a few bytes.
     let directoryBits: UnsafeBufferPointer<UInt64>
 
     /// The longest entry, so a decoder can size its buffer once.
@@ -122,14 +105,6 @@ public struct FileCorpus: @unchecked Sendable {
             ),
             as: UTF8.self
         )
-    }
-
-    /// Load a corpus previously written to disk, or nil if it is absent or
-    /// unreadable. An unreadable corpus is always rebuildable, so a caller's
-    /// correct response to nil is to walk again rather than to fail.
-    public static func load(from url: URL) -> FileCorpus? {
-        guard let image = FileCorpusImage.map(url) else { return nil }
-        return FileCorpus(image: image)
     }
 
     /// Days are counted from 2020-01-01, which keeps a `UInt16` good until
@@ -218,118 +193,4 @@ public struct FileCorpus: @unchecked Sendable {
     public func modified(at index: Int) -> Date {
         Self.dayZero.addingTimeInterval(Double(modifiedDays[index]) * 86_400)
     }
-
-    // MARK: - Subtree ranges
-
-    /// The entries beneath `subroot`, which is absolute.
-    ///
-    /// Returns an empty range when `subroot` is outside this corpus, and the
-    /// whole corpus when it *is* the root.
-    public func range(under subroot: String) -> Range<Int> {
-        range(underCanonical: FilePaths.canonical(URL(fileURLWithPath: subroot)))
-    }
-
-    /// The same, for a caller that has already resolved the path.
-    ///
-    /// Separate because the resolving form calls `realpath`, and this is asked
-    /// once per shard on every keystroke that browses inside a covered root —
-    /// forty-odd syscalls to answer a question whose input never changed.
-    public func range(underCanonical canonical: String) -> Range<Int> {
-        if canonical == root { return 0..<entryCount }
-        guard let relative = FilePaths.relative(canonical, under: root) else {
-            return 0..<0
-        }
-        return range(underRelative: relative)
-    }
-
-    /// The same, for a path already relative to `root`.
-    func range(underRelative relative: String) -> Range<Int> {
-        // Everything under `foo/bar` sorts between `foo/bar/` and `foo/bar0`,
-        // because `0` is the byte after `/`. Comparing against the separator
-        // rather than the bare name is what keeps `project-other` out of
-        // `project`.
-        let lower = Array((relative + "/").utf8)
-        var upper = lower
-        upper[upper.count - 1] = 0x30  // '/' + 1
-        return firstIndex(atOrAfter: lower)..<firstIndex(atOrAfter: upper)
-    }
-
-    /// The first entry that is not ordered before `needle`.
-    /// The first entry that is not ordered before `needle`.
-    ///
-    /// ### Two stages, and why the naive one was wrong
-    ///
-    /// This searched entries directly at first: nineteen probes over four
-    /// hundred thousand entries, each probe decoding from its restart point,
-    /// which is up to sixty-four front-coded entries replayed to read one. So a
-    /// single lookup cost roughly twelve hundred decodes — and this is called
-    /// once per path in every batch of file-system events, on the main actor.
-    /// Measured at 0.2 ms a path, which a relaunch replaying thousands of
-    /// events turns into a beach ball.
-    ///
-    /// Restart points exist precisely to avoid that, and the fix is to use them
-    /// as the index they are: **binary search the restart entries**, each of
-    /// which is stored whole and costs one comparison with no replay, then walk
-    /// the single sixty-four-entry block that must contain the answer. Thirteen
-    /// cheap probes plus one block, against nineteen expensive ones.
-    func firstIndex(atOrAfter needle: [UInt8]) -> Int {
-        guard entryCount > 0 else { return 0 }
-
-        // Stage one: which block. `low` lands on the first restart entry that
-        // is not before the needle, so the answer is in the block before it —
-        // the needle sorts somewhere inside that block, or at its start.
-        var low = 0
-        var high = restarts.count
-        while low < high {
-            let mid = (low + high) / 2
-            if compareRestart(mid, with: needle) < 0 {
-                low = mid + 1
-            } else {
-                high = mid
-            }
-        }
-        let block = max(0, low - 1)
-
-        // Stage two: walk that block, which is the only decoding this does.
-        let start = block * Self.restartInterval
-        let end = min(start + Self.restartInterval, entryCount)
-        var answer = end
-        forEachEntry(in: start..<end) { index, bytes in
-            if compare(bytes, with: needle) >= 0 {
-                answer = index
-                return false
-            }
-            return true
-        }
-        return answer
-    }
-
-    /// Compare the whole entry stored at restart point `block`.
-    ///
-    /// A restart entry has `shared == 0` by construction, so its bytes sit
-    /// directly in the blob and need no reconstruction — which is the entire
-    /// reason a restart table makes the blob searchable.
-    private func compareRestart(_ block: Int, with needle: [UInt8]) -> Int {
-        let offset = Int(restarts[block])
-        let length =
-            Int(blob[offset + 1]) | (Int(blob[offset + 2]) << 8)
-        let bytes = UnsafeBufferPointer(
-            start: blob.baseAddress! + offset + 3, count: length
-        )
-        return compare(bytes, with: needle)
-    }
-
-    private func compare(
-        _ bytes: UnsafeBufferPointer<UInt8>, with needle: [UInt8]
-    ) -> Int {
-        let shared = min(bytes.count, needle.count)
-        for offset in 0..<shared where bytes[offset] != needle[offset] {
-            return bytes[offset] < needle[offset] ? -1 : 1
-        }
-        if bytes.count != needle.count {
-            return bytes.count < needle.count ? -1 : 1
-        }
-        return 0
-    }
-
 }

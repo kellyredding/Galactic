@@ -92,7 +92,7 @@ struct SkippedFoldersList {
             problem = Self.unread
         }
         // A home-only name someone added themselves is skipped everywhere.
-        homeOnly = FileCorpusBuilder.homeOnlyNames.subtracting(added)
+        homeOnly = SkippedFolders.homeOnlyNames.subtracting(added)
     }
 
     mutating func add() {

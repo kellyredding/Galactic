@@ -62,77 +62,88 @@ final class SkippedFoldersTests: XCTestCase {
         XCTAssertTrue(SkippedFolders.all().contains("Library"))
     }
 
-    // MARK: - Names the catalog held
+    // MARK: - The built-in list
 
-    func testTheCatalogIsCopiedOnceAndThenIgnored() throws {
-        let catalog = try XCTUnwrap(FileIndexCatalog())
-        catalog.setSkipListEntry(name: "Pictures", skipped: true)
-        catalog.setSkipListEntry(name: "node_modules", skipped: false)
+    func testAHomeRootSkipsMoreThanARepositoryDoes() {
+        let list = SkippedFolders.skipList(forRoot: userHome)
 
-        let copied = SkippedFolders.Changes(
-            added: ["Pictures"], removed: ["node_modules"]
+        XCTAssertTrue(list.contains("Library"))
+        XCTAssertTrue(list.contains("Photos Library.photoslibrary"))
+        XCTAssertTrue(list.contains("OrbStack"))
+        XCTAssertTrue(list.contains("go"))
+        XCTAssertTrue(
+            list.isSuperset(of: SkippedFolders.defaultSkipList),
+            "the project noise still has to be skipped inside a home directory"
         )
-        XCTAssertEqual(try SkippedFolders.changes(), copied)
-        XCTAssertTrue(exists(SkippedFolders.file))
-
-        catalog.setSkipListEntry(name: "Movies", skipped: true)
-        catalog.clearSkipListEntry(name: "Pictures")
-        XCTAssertEqual(try SkippedFolders.changes(), copied)
     }
 
-    func testAChangeMadeBeforeAnyReadKeepsTheCatalogNames() throws {
-        let catalog = try XCTUnwrap(FileIndexCatalog())
-        catalog.setSkipListEntry(name: "Pictures", skipped: true)
+    /// A repository may hold a directory called `Library`, and skipping it there
+    /// would hide real source — which is why the home entries are not simply
+    /// merged into the default list.
+    func testARepositoryRootDoesNotSkipLibrary() {
+        let list = SkippedFolders.skipList(forRoot: repository)
 
-        try SkippedFolders.skip("Movies")
-        XCTAssertEqual(try SkippedFolders.changes().added, ["Pictures", "Movies"])
+        XCTAssertFalse(list.contains("Library"))
+        XCTAssertFalse(
+            list.contains("go"),
+            "a Go package's own directory is source, not a module cache"
+        )
+        XCTAssertEqual(list, SkippedFolders.defaultSkipList)
     }
 
-    func testReadingWithNoCatalogCreatesNothing() throws {
+    /// The point of deriving it: the same root gives the same answer to every
+    /// caller, so two applications cannot disagree about one folder.
+    func testTheAnswerDependsOnlyOnTheRoot() {
+        XCTAssertEqual(
+            SkippedFolders.skipList(forRoot: userHome),
+            SkippedFolders.skipList(forRoot: userHome)
+        )
+        // And a trailing slash is the same root.
+        XCTAssertEqual(
+            SkippedFolders.skipList(forRoot: userHome),
+            SkippedFolders.skipList(
+                forRoot: URL(fileURLWithPath: NSHomeDirectory() + "/")
+            )
+        )
+    }
+
+    func testARootAboveTheHomeDirectoryAlsoCoversIt() {
+        XCTAssertTrue(
+            SkippedFolders.coversHomeDirectory("/"),
+            "the root of the volume takes in the home directory"
+        )
+        XCTAssertTrue(
+            SkippedFolders.coversHomeDirectory(
+                FilePaths.canonical(userHome.deletingLastPathComponent())
+            ),
+            "the directory holding every user takes in this one"
+        )
+        XCTAssertFalse(
+            SkippedFolders.coversHomeDirectory("/tmp/some-checkout")
+        )
+    }
+
+    // MARK: - A file that isn't there, or can't be used
+
+    func testReadingWithNoFileCreatesNothing() throws {
         XCTAssertEqual(try SkippedFolders.changes(), .init())
-        XCTAssertEqual(SkippedFolders.all(), FileCorpusBuilder.homeSkipList)
+        XCTAssertEqual(SkippedFolders.all(), SkippedFolders.homeSkipList)
         XCTAssertFalse(exists(home))
     }
 
-    func testAChangeWithNoCatalogDoesNotCreateOne() throws {
-        try SkippedFolders.skip("Pictures")
-        XCTAssertFalse(exists(FileIndexPaths.catalogFile))
-    }
-
-    func testACatalogThatCannotBeReadIsCopiedOnceItCan() throws {
-        FileIndexPaths.prepare()
-        try Data(repeating: 0xAB, count: 40_000).write(to: FileIndexPaths.catalogFile)
-
-        XCTAssertThrowsError(try SkippedFolders.changes())
-        XCTAssertThrowsError(try SkippedFolders.skip("Movies"))
-        XCTAssertEqual(SkippedFolders.all(), FileCorpusBuilder.homeSkipList)
-        XCTAssertFalse(
-            exists(SkippedFolders.file), "a failed read was saved as no names"
-        )
-
-        try FileManager.default.removeItem(at: FileIndexPaths.indexDirectory)
-        let catalog = try XCTUnwrap(FileIndexCatalog())
-        catalog.setSkipListEntry(name: "Pictures", skipped: true)
-        XCTAssertEqual(try SkippedFolders.changes().added, ["Pictures"])
-    }
-
-    // MARK: - A file that can't be used
-
     func testADamagedFileIsNotOverwritten() throws {
-        FileIndexPaths.prepare()
+        GalacticPaths.prepare()
         let damaged = Data("{\"added\": [\"Pictures\"".utf8)
         try damaged.write(to: SkippedFolders.file)
 
         XCTAssertThrowsError(try SkippedFolders.skip("Movies"))
         XCTAssertThrowsError(try SkippedFolders.unskip("node_modules"))
-        XCTAssertEqual(SkippedFolders.all(), FileCorpusBuilder.homeSkipList)
+        XCTAssertEqual(SkippedFolders.all(), SkippedFolders.homeSkipList)
         XCTAssertEqual(try Data(contentsOf: SkippedFolders.file), damaged)
     }
 
-    func testAFileThatCannotBeOpenedIsNotReplacedFromTheCatalog() throws {
-        let catalog = try XCTUnwrap(FileIndexCatalog())
+    func testAFileThatCannotBeOpenedIsNotReplaced() throws {
         try SkippedFolders.skip("Pictures")
-        catalog.setSkipListEntry(name: "Movies", skipped: true)
 
         let manager = FileManager.default
         let path = SkippedFolders.file.path
@@ -147,7 +158,7 @@ final class SkippedFoldersTests: XCTestCase {
     // MARK: - The settings card
 
     func testTheCardKeepsTheTypedNameUntilAddingWorks() throws {
-        FileIndexPaths.prepare()
+        GalacticPaths.prepare()
         let damaged = Data("not json".utf8)
         try damaged.write(to: SkippedFolders.file)
         var card = SkippedFoldersList()
@@ -178,7 +189,7 @@ final class SkippedFoldersTests: XCTestCase {
     }
 
     func testTheCardSaysWhenRemovingFails() throws {
-        FileIndexPaths.prepare()
+        GalacticPaths.prepare()
         try Data("not json".utf8).write(to: SkippedFolders.file)
         var card = SkippedFoldersList()
         card.load()

@@ -299,12 +299,17 @@ final class FileMatcherTests: XCTestCase {
         let built = corpus(paths)
         XCTAssertGreaterThan(built.entryCount, 20_000, "must exceed the parallel threshold")
 
+        // The same paths in pieces each small enough for a single pass.
+        let slices = stride(from: 0, to: paths.count, by: 10_000).map { start in
+            FileMatcher.Slice(corpus: corpus(Array(paths[start..<start + 10_000])))
+        }
+
         let parallel = FileMatcher.matches(in: built, query: "pkg42file", limit: 50)
-        let serial = FileMatcher.matches(
-            in: built, range: 0..<built.entryCount, query: "pkg42file", limit: 50
-        )
+            .map { built.relativePath(at: $0.index) }
+        let serial = FileMatcher.matches(in: slices, query: "pkg42file", limit: 50)
+            .map { slices[$0.slice].corpus.relativePath(at: $0.index) }
         XCTAssertFalse(parallel.isEmpty)
-        XCTAssertEqual(parallel.map(\.index), serial.map(\.index))
+        XCTAssertEqual(parallel, serial)
     }
 
     func testCancellationReturnsNothingRatherThanAPartialAnswer() {
@@ -318,21 +323,11 @@ final class FileMatcherTests: XCTestCase {
         )
     }
 
-    func testSearchingASubtreeOnlySeesThatSubtree() {
-        let built = corpus(["apps/one.swift", "docs/one.swift"])
-        let range = built.range(under: root + "/apps")
-        let found = FileMatcher.matches(
-            in: built, range: range, query: "one", limit: 10
-        )
-        XCTAssertEqual(found.map { built.relativePath(at: $0.index) }, ["apps/one.swift"])
-    }
+    // MARK: - Directories are listed but not offered
 
-    // MARK: - Directories are indexed but not offered
-
-    /// The corpus holds directories so re-rooting and path completion can be
-    /// answered from memory. A picker that opens files into a reader has no
-    /// use for a directory row, and offering one is worse than useless: it is
-    /// shorter than the files beneath it, so it outranks them.
+    /// A picker that opens files into a reader has no use for a directory row,
+    /// and offering one is worse than useless: it is shorter than the files
+    /// beneath it, so it outranks them.
     func testDirectoriesAreNotOfferedAsResults() {
         var writer = FileCorpusWriter()
         writer.add(relativePath: "src", modified: nil, isDirectory: true)

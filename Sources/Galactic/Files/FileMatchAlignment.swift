@@ -43,9 +43,8 @@ import Foundation
 /// They used to each carry a copy of the walk, and the copies drifted: the
 /// picker highlighted letters the score had not been computed from. They
 /// share the rule rather than the resulting offsets, deliberately — the
-/// highlighter runs against a display string that may be trimmed to a browse
-/// root and is indexed by character, so the scan's byte positions would not
-/// address it.
+/// highlighter runs against a display string indexed by character, so the
+/// scan's byte positions would not address it.
 enum FileMatchAlignment {
 
     // MARK: - Scoring weights
@@ -263,7 +262,7 @@ enum FileMatchAlignment {
     /// The positions the winning alignment matched, ascending.
     ///
     /// Allocates, and is allowed to: it runs for the rows on screen rather
-    /// than for every entry in the index. It re-walks rather than receiving
+    /// than for every entry scanned. It re-walks rather than receiving
     /// the scan's answer because the string being highlighted is not the one
     /// that was scanned — see the type's note above.
     static func positions(

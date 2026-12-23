@@ -22,7 +22,7 @@ final class FileTabLabelTests: XCTestCase {
     /// spelling the path out labels the same tab differently in each app, and
     /// in one of them with a raw identifier a reader cannot act on.
     func testAGeneratedDocumentIsLabelledByNameAlone() {
-        let results = FileIndexPaths.root
+        let results = GalacticPaths.root
             .appendingPathComponent("search")
             .appendingPathComponent("79D0F28B-9BC4-45EB-9817-4CAA9D2AF4D0")
             .appendingPathComponent("Find Results")
