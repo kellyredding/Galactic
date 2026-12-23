@@ -3,7 +3,7 @@ import Foundation
 /// Accumulates paths in any order and encodes them into a `FileCorpus`.
 ///
 /// Separate from the walk because the two have different jobs and different
-/// failure modes: the walk decides *what* is in the index, and this decides
+/// failure modes: the walk decides *what* is listed, and this decides
 /// how it is laid out. Keeping them apart is also what lets the encoder be
 /// tested against a handful of literal paths rather than a directory tree.
 ///
@@ -15,22 +15,14 @@ import Foundation
 /// hash order rather than alphabetical. So paths land in a flat arena first
 /// and the sort happens over indices into it.
 ///
-/// The arena is the uncompressed size, 38 MB on a 314,108-file tree, and it is
-/// freed the moment `finish()` returns the 8.3 MB corpus. That peak is the
-/// price of sorting, and it is paid once per walk rather than per open.
+/// The arena is the uncompressed size, and it is freed the moment `finish()`
+/// returns the corpus. That peak is the price of sorting.
 struct FileCorpusWriter {
 
     /// Every path's bytes, back to back, unsorted.
     private var arena: [UInt8] = []
     /// `(start, length, modifiedDays, isDirectory)` per path, into `arena`.
     private var entries: [(start: Int32, length: Int32, days: UInt16, directory: Bool)] = []
-
-    init(reservingCapacity paths: Int = 0) {
-        if paths > 0 {
-            arena.reserveCapacity(paths * 96)
-            entries.reserveCapacity(paths)
-        }
-    }
 
     var count: Int { entries.count }
 

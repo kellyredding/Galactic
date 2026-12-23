@@ -9,33 +9,12 @@ import XCTest
 /// these pin the order rather than only the membership.
 final class FilePickerRankingTests: XCTestCase {
 
-    private var dir: URL!
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("picker-tests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true
-        )
-    }
-
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: dir)
-        try super.tearDownWithError()
-    }
-
-    /// Build a real index, since `Item` computes its own relative path.
     private func index(_ relatives: [String]) throws -> FileCorpus {
+        var writer = FileCorpusWriter()
         for relative in relatives {
-            let url = dir.appendingPathComponent(relative)
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try Data("x".utf8).write(to: url)
+            writer.add(relativePath: relative, modified: Date(), isDirectory: false)
         }
-        return FileCorpusBuilder.build(root: dir)
+        return writer.finish(root: "/tmp/picker-root")
     }
 
     private func paths(_ rows: [FilePickerItem]) -> [String] {

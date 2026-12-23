@@ -86,7 +86,7 @@ final class FilePickerRevealTests: XCTestCase {
     }
 
     /// **The query is what makes the tree reachable.** Left set, `refreshTree`
-    /// builds from the index and the expansion set is never read.
+    /// builds from the listing and the expansion set is never read.
     func testRevealingClearsTheFilter() throws {
         let file = try write("app/models/user.swift")
         let p = opened(root: dir)

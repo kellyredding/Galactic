@@ -50,7 +50,7 @@ public enum FileTabLabel {
         // — so spelling the path out labels the same tab differently in each,
         // and in one of them with a raw identifier a reader cannot act on. The
         // name is the whole of what such a tab has to say.
-        if url.path.hasPrefix(FileIndexPaths.root.path + "/") {
+        if url.path.hasPrefix(GalacticPaths.root.path + "/") {
             return [url.lastPathComponent]
         }
 

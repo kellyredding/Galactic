@@ -32,19 +32,8 @@ brew install ast-grep
 Start every `swift build` and `swift test` through `bin/clean-env`.
 SwiftPM saves the environment it is given in `.build`, any credential
 your shell exports included, and the script passes on only the few
-variables a build needs. A variable meant for a test goes after it, as
-below; set in front, it is dropped and the test skips.
-
-Two tests need the machine's real file-change service (FSEvents), which
-on some machines delivers nothing for a minute or more, so the full run
-skips them at once. Run them before a release:
-
-```bash
-bin/clean-env GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests
-```
-
-On a machine whose service never delivers, the first of them still ends
-in a stated skip after its 60 second window.
+variables a build needs. A variable meant for a test goes after it;
+set in front, it is dropped.
 
 ## The dependency chain
 

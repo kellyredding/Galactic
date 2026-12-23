@@ -80,63 +80,6 @@ final class FileCorpusTests: XCTestCase {
     func testEmptyCorpusAnswersWithoutCrashing() {
         let built = corpus([])
         XCTAssertTrue(built.isEmpty)
-        XCTAssertEqual(built.range(under: root + "/anything"), 0..<0)
-    }
-
-    // MARK: - Subtree ranges
-
-    /// The property re-rooting depends on: a directory's contents are one
-    /// contiguous run, so a subtree is a range rather than a second index.
-    func testRangeUnderSubrootIsContiguousAndComplete() {
-        let built = corpus([
-            "apps/one.swift", "apps/nested/two.swift", "apps/nested/three.swift",
-            "docs/readme.md", "zoo/last.txt",
-        ])
-        let range = built.range(under: root + "/apps")
-        let found = range.map { built.relativePath(at: $0) }.sorted()
-
-        XCTAssertEqual(
-            found, ["apps/nested/three.swift", "apps/nested/two.swift", "apps/one.swift"]
-        )
-    }
-
-    /// `project-other` is not inside `project`, and a string prefix test would
-    /// say it was. `-` sorts before `/`, so this is the case that would slip
-    /// through a naive bound.
-    func testRangeUnderDoesNotMatchSiblingWithSharedPrefix() {
-        let built = corpus([
-            "project/inside.swift", "project-other/outside.swift",
-            "projects/also-outside.swift",
-        ])
-        let found = built.range(under: root + "/project").map {
-            built.relativePath(at: $0)
-        }
-        XCTAssertEqual(found, ["project/inside.swift"])
-    }
-
-    func testRangeUnderTheRootItselfIsEverything() {
-        let built = corpus(["a.txt", "b/c.txt"])
-        XCTAssertEqual(built.range(under: root), 0..<2)
-    }
-
-    func testRangeUnderAPathOutsideTheRootIsEmpty() {
-        let built = corpus(["a.txt"])
-        XCTAssertTrue(built.range(under: "/somewhere/else").isEmpty)
-    }
-
-    /// Binary search has to hold across restart boundaries, which is where an
-    /// off-by-one in the block arithmetic would hide.
-    func testRangeUnderIsExactAcrossRestartBoundaries() {
-        var paths: [String] = []
-        for index in 0..<500 { paths.append("aaa/file\(index).txt") }
-        for index in 0..<500 { paths.append("bbb/file\(index).txt") }
-        let built = corpus(paths)
-
-        let range = built.range(under: root + "/bbb")
-        XCTAssertEqual(range.count, 500)
-        for index in range {
-            XCTAssertTrue(built.relativePath(at: index).hasPrefix("bbb/"))
-        }
     }
 
     // MARK: - Per-entry facts

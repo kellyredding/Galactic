@@ -327,7 +327,7 @@ private final class FolderWalk: @unchecked Sendable {
 
             var cursor = UnsafeRawPointer(buffer)
             for _ in 0..<returned {
-                let entry = FileCorpusBuilder.Entry(cursor)
+                let entry = Entry(cursor)
                 cursor = cursor.advanced(by: entry.length)
                 guard let name = entry.name, !entry.nameIsDot else { continue }
 
@@ -353,7 +353,7 @@ private final class FolderWalk: @unchecked Sendable {
                     guard stat(childPath, &resolved) == 0 else { continue }
                     childIsDirectory = resolved.st_mode & S_IFMT == S_IFDIR
                     if childIsDirectory,
-                        FileCorpusBuilder.leadsBackUp(link: childPath, in: directory)
+                        Self.leadsBackUp(link: childPath, in: directory)
                     {
                         continue
                     }
@@ -379,5 +379,82 @@ private final class FolderWalk: @unchecked Sendable {
                     String(decoding: worker.writer.lastEntryBytes, as: UTF8.self))
             }
         }
+    }
+
+    /// Whether a link points at the folder it sits in, or one above it.
+    ///
+    /// Left out altogether: Crystal puts such a `lib` link inside every installed
+    /// shard, and it adds nothing. A link to somewhere else is followed.
+    private static func leadsBackUp(link: String, in directory: String) -> Bool {
+        let target = FilePaths.canonical(URL(fileURLWithPath: link))
+        let parent = FilePaths.canonical(URL(fileURLWithPath: directory))
+        return parent == target || FilePaths.relative(parent, under: target) != nil
+    }
+
+    /// One entry as `getattrlistbulk` packed it.
+    ///
+    /// Read through `loadUnaligned` rather than a mirrored C struct: the kernel
+    /// packs attributes in bit order, and one padding byte off reads plausible
+    /// nonsense.
+    private struct Entry {
+        let length: Int
+        /// The raw name bytes: a `String` per file in the tree costs too much.
+        let name: UnsafeRawBufferPointer?
+        let nameIsDot: Bool
+        let device: Int32
+        let objectType: UInt32
+        let modified: Date?
+        let flags: UInt32
+
+        init(_ base: UnsafeRawPointer) {
+            length = Int(base.loadUnaligned(fromByteOffset: 0, as: UInt32.self))
+            // 4: attribute_set_t returned (five bitmaps).
+            let nameOffset = base.loadUnaligned(
+                fromByteOffset: 24, as: Int32.self
+            )
+            let nameLength = base.loadUnaligned(
+                fromByteOffset: 28, as: UInt32.self
+            )
+            if nameLength > 1 {
+                let bytes = base.advanced(by: 24 + Int(nameOffset))
+                let view = UnsafeRawBufferPointer(
+                    start: bytes, count: Int(nameLength) - 1
+                )
+                name = view
+                nameIsDot =
+                    (view.count == 1 && view[0] == 0x2E)
+                    || (view.count == 2 && view[0] == 0x2E && view[1] == 0x2E)
+            } else {
+                name = nil
+                nameIsDot = true
+            }
+            device = base.loadUnaligned(fromByteOffset: 32, as: Int32.self)
+            objectType = base.loadUnaligned(fromByteOffset: 36, as: UInt32.self)
+            let seconds = base.loadUnaligned(fromByteOffset: 40, as: Int64.self)
+            modified = seconds > 0
+                ? Date(timeIntervalSince1970: TimeInterval(seconds)) : nil
+            flags = base.loadUnaligned(fromByteOffset: 56, as: UInt32.self)
+        }
+    }
+}
+
+/// A directory's identity, which is what a cycle guard has to compare: two paths
+/// reach the same directory whenever a symlink is involved.
+private struct DeviceInode: Hashable {
+    /// `dev_t` is signed and a high bit is ordinary, so converting it through
+    /// `UInt32` traps.
+    let device: dev_t
+    let inode: UInt64
+
+    init(device: dev_t, inode: UInt64) {
+        self.device = device
+        self.inode = inode
+    }
+
+    init?(path: String) {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
     }
 }

@@ -594,7 +594,7 @@ public final class FilePickerPresenter: ObservableObject {
             return
         }
 
-        startMatch(slices, query: trimmed, root: canonical) {
+        startMatch(slices, query: trimmed) {
             self.placeTree($0, root: canonical, afterReading: afterReading)
         }
     }
@@ -914,7 +914,7 @@ public final class FilePickerPresenter: ObservableObject {
     /// Rank the files off the main actor and hand the result to `land`, then
     /// match once more if files arrived meanwhile.
     private func startMatch(
-        _ slices: [FileMatcher.Slice], query: String, root: String,
+        _ slices: [FileMatcher.Slice], query: String,
         land: @escaping @MainActor ([FilePickerItem]) -> Void
     ) {
         // A fresh flag each time, so a cancelled pass that finishes late
@@ -925,8 +925,7 @@ public final class FilePickerPresenter: ObservableObject {
             await willMatch()
             let matched = await Task.detached(priority: .userInitiated) {
                 FilePickerRanking.matches(
-                    slices, query: query, relativeTo: root,
-                    cancellation: cancellation
+                    slices, query: query, cancellation: cancellation
                 )
             }.value
             guard !Task.isCancelled, !cancellation.isCancelled else { return }
@@ -960,7 +959,7 @@ public final class FilePickerPresenter: ObservableObject {
             return
         }
 
-        guard let root, case let slices = listing?.slices ?? [], !slices.isEmpty
+        guard root != nil, case let slices = listing?.slices ?? [], !slices.isEmpty
         else {
             // Cleared rather than left. This is reached only with a real query
             // typed, so whatever is showing answers the *previous* one — and
@@ -970,9 +969,7 @@ public final class FilePickerPresenter: ObservableObject {
             return
         }
 
-        startMatch(
-            slices, query: trimmed, root: FilePaths.canonical(root)
-        ) { self.place($0) }
+        startMatch(slices, query: trimmed) { self.place($0) }
     }
 
 }

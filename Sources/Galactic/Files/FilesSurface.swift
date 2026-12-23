@@ -315,10 +315,8 @@ public final class FilesSurface {
         let searcher = FileSearchPresenter.shared
         searcher.rootProvider = { [weak self] in self?.currentSet.root }
         searcher.ownerProvider = { [weak self] in self?.currentSet.id ?? "" }
-        // The host's setting, not the index's: it decides how much of a file a
-        // reader is shown rather than what the corpus holds, which is why two
-        // applications may answer it differently without contradicting one
-        // another about what is indexed.
+        // The host's setting: it decides how much of a file a reader is shown,
+        // so two applications may answer it differently.
         searcher.contextLinesProvider = { [weak self] in
             self?.host.searchContextLines ?? 2
         }

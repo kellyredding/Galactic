@@ -371,9 +371,8 @@ final class GalacticPublicSurfaceTests: XCTestCase {
     // MARK: - Reading files from disk
 
     /// What a host builds a Files surface from: a file it can load, notes it can
-    /// hold, a review it can compose, a strip it can arrange, and an index it
-    /// can search. All values — nothing here needs the host to conform to
-    /// anything.
+    /// hold, a review it can compose, and a strip it can arrange. All values —
+    /// nothing here needs the host to conform to anything.
     func testTheFilesEngineIsReachableAsValues() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("surface-\(UUID().uuidString)")
@@ -403,7 +402,6 @@ final class GalacticPublicSurfaceTests: XCTestCase {
         closed.push(url: url, row: 0)
         XCTAssertEqual(closed.presented().count, 1)
 
-        XCTAssertFalse(FileCorpusBuilder.build(root: dir).isEmpty)
         XCTAssertFalse(FileTabLabel.tiers(for: url, root: dir).isEmpty)
         XCTAssertFalse(
             AgentReviewComposer.compose(
@@ -423,15 +421,14 @@ final class GalacticPublicSurfaceTests: XCTestCase {
         }
         presenter.rootProvider = { nil }
 
-        // What counts as noise is no longer among the things a host answers.
-        // The right answer still depends on what the root is, but it is derived
-        // from the root rather than supplied, so two hosts sharing an index
-        // cannot describe the same corpus differently.
+        // What counts as noise is not among the things a host answers. It is
+        // derived from the root, so two hosts cannot search one folder
+        // differently.
         XCTAssertEqual(
-            FileCorpusBuilder.skipList(
+            SkippedFolders.skipList(
                 forRoot: URL(fileURLWithPath: "/tmp/some-checkout")
             ),
-            FileCorpusBuilder.defaultSkipList
+            SkippedFolders.defaultSkipList
         )
 
         presenter.toggle()
@@ -544,66 +541,6 @@ final class GalacticPublicSurfaceTests: XCTestCase {
                 onReload: { _ in }
             )
         )
-    }
-
-    // MARK: - The index, as something an application can show
-
-    /// The index's bookkeeping is part of the contract rather than an
-    /// implementation detail that happens to be `public`. Asserted here so
-    /// narrowing one of these fails a test rather than an application.
-    @MainActor
-    func testTheIndexIsInspectableWithoutWalkingIt() throws {
-        let home = FileManager.default.temporaryDirectory
-            .appendingPathComponent("galactic-surface-index-\(UUID().uuidString)")
-        setenv("GALACTIC_HOME", home.path, 1)
-        defer {
-            unsetenv("GALACTIC_HOME")
-            try? FileManager.default.removeItem(at: home)
-        }
-        XCTAssertTrue(FileIndexPaths.prepare())
-
-        // Where it lives, answerable without opening it.
-        XCTAssertEqual(FileIndexPaths.root.path, home.path)
-        XCTAssertEqual(
-            FileIndexPaths.catalogFile.path,
-            home.appendingPathComponent("index")
-                .appendingPathComponent("catalog.db").path
-        )
-
-        let catalog = try XCTUnwrap(FileIndexCatalog())
-        catalog.adopt(root: "/tmp/surface-root")
-        XCTAssertEqual(catalog.roots(), ["/tmp/surface-root"])
-
-        catalog.record(
-            root: "/tmp/surface-root", name: "src", generation: 1,
-            entryCount: 12, eventsUUID: nil, eventsID: nil,
-            refusedDirectoryCount: 1
-        )
-        catalog.noteWalkRefused(
-            root: "/tmp/surface-root", name: "sealed", code: EACCES
-        )
-
-        // Everything a row needs in order to say why it holds what it holds.
-        let rows = catalog.shards(forRoot: "/tmp/surface-root")
-        let src = try XCTUnwrap(rows.first { $0.name == "src" })
-        XCTAssertEqual(src.entryCount, 12)
-        XCTAssertEqual(src.refusedDirectoryCount, 1)
-        XCTAssertFalse(src.isRefused)
-        XCTAssertTrue(src.isIncomplete)
-
-        let sealed = try XCTUnwrap(rows.first { $0.name == "sealed" })
-        XCTAssertTrue(sealed.isRefused)
-        XCTAssertEqual(sealed.refusalCode, EACCES)
-
-        // And the translation into something sayable.
-        let report = FileIndexStatusReport.report(
-            for: rows, root: "/tmp/surface-root"
-        )
-        XCTAssertEqual(report.needingAttention.map(\.name), ["sealed", "src"])
-
-        // The sweep's knobs, which a host may want to describe.
-        XCTAssertGreaterThan(FileIndexRefreshSweep.targetAge, 0)
-        XCTAssertGreaterThan(FileIndexRefreshSweep.tickInterval, 0)
     }
 
     @MainActor
