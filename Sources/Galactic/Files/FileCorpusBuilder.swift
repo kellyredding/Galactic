@@ -471,7 +471,7 @@ public enum FileCorpusBuilder {
     /// is left out of the index rather than recorded and not descended.
     ///
     /// A link to somewhere else is still followed; see `visited`.
-    private static func leadsBackUp(link: String, in directory: String) -> Bool {
+    static func leadsBackUp(link: String, in directory: String) -> Bool {
         let target = FilePaths.canonical(URL(fileURLWithPath: link))
         let parent = FilePaths.canonical(URL(fileURLWithPath: directory))
         return parent == target || FilePaths.relative(parent, under: target) != nil
@@ -494,7 +494,7 @@ public enum FileCorpusBuilder {
     /// alignment, and a struct that disagrees by a single padding byte reads
     /// every field after it from the wrong place — silently, as plausible
     /// values.
-    private struct Entry {
+    struct Entry {
         let length: Int
         /// The raw name bytes, which is what the arena wants. Turning every
         /// one into a `String` was an allocation per file in the tree.
