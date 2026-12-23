@@ -21,6 +21,7 @@ final class StubBackend: TerminalBackend {
     var isKittyKeyboardActive: Bool { kitty }
     var hasReceivedOutput: Bool { output }
     var hasVisibleContent: Bool { drawn }
+    var currentDirectory: URL?
 
     func send(text: String, asPaste: Bool) {
         written.append(text)

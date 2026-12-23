@@ -255,6 +255,23 @@ final class SwiftTermBackend: NSObject, TerminalBackend,
         }
     }
 
+    var currentDirectory: URL? {
+        guard terminalView.process.running else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard
+            proc_pidinfo(
+                terminalView.process.shellPid, PROC_PIDVNODEPATHINFO, 0, &info, size
+            ) == size
+        else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        // A deleted folder is still reported under its old path.
+        return FileManager.default.fileExists(atPath: path)
+            ? URL(fileURLWithPath: path) : nil
+    }
+
     // MARK: - IO
 
     func send(bytes: [UInt8]) {

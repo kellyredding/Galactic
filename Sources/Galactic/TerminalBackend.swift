@@ -130,6 +130,11 @@ public protocol TerminalBackend: AnyObject {
     /// for the current caveat.
     func terminateProcess(signal: Int32)
 
+    /// The folder the child is in now; nil when none is running or it is gone.
+    ///
+    /// Asked of the system, so a shell needs no setup to be followed.
+    var currentDirectory: URL? { get }
+
     /// Send bytes to the PTY.
     func send(bytes: [UInt8])
 
