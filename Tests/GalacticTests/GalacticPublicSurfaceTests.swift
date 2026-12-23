@@ -548,12 +548,9 @@ final class GalacticPublicSurfaceTests: XCTestCase {
 
     // MARK: - The index, as something an application can show
 
-    /// The index used to be reached one way only — call the picker, it indexes
-    /// for you — so none of its bookkeeping needed to face a host. A settings
-    /// surface reads it directly, which makes these four types part of the
-    /// contract rather than an implementation detail that happens to be
-    /// `public`. Asserted here so narrowing one fails a test rather than an
-    /// application.
+    /// The index's bookkeeping is part of the contract rather than an
+    /// implementation detail that happens to be `public`. Asserted here so
+    /// narrowing one of these fails a test rather than an application.
     @MainActor
     func testTheIndexIsInspectableWithoutWalkingIt() throws {
         let home = FileManager.default.temporaryDirectory
@@ -604,46 +601,16 @@ final class GalacticPublicSurfaceTests: XCTestCase {
         )
         XCTAssertEqual(report.needingAttention.map(\.name), ["sealed", "src"])
 
-        // The skip list, composed from the two halves a host can reach.
-        XCTAssertEqual(
-            FileIndexSettingsModel.effectiveSkipList(
-                forRoot: "/tmp/surface-root", catalog: catalog
-            ),
-            FileCorpusBuilder.defaultSkipList,
-            "an untouched root's list is the derived one, with no delta applied"
-        )
-        // One entry, and it reaches every tree rather than the one it was added
-        // from — which is the whole reason the delta stopped being per-root.
-        catalog.setSkipListEntry(name: "vendor", skipped: true)
-        for root in ["/tmp/surface-root", "/tmp/somewhere-else"] {
-            XCTAssertTrue(
-                FileIndexSettingsModel.effectiveSkipList(
-                    forRoot: root, catalog: catalog
-                ).contains("vendor"),
-                "a skipped name did not reach \(root)"
-            )
-        }
-        XCTAssertTrue(
-            FileIndexSettingsModel.skipList(catalog: catalog)
-                .contains("vendor")
-        )
-
         // The sweep's knobs, which a host may want to describe.
         XCTAssertGreaterThan(FileIndexRefreshSweep.targetAge, 0)
         XCTAssertGreaterThan(FileIndexRefreshSweep.tickInterval, 0)
     }
 
     @MainActor
-    func testTheIndexSettingsSurfaceIsReachedWithoutAHostProtocol() {
-        // The whole point of this one: unlike every other shared surface here,
-        // it is constructed from nothing. The index belongs to no application,
-        // so there is nothing for one to answer.
-        XCTAssertNotNil(FileIndexSettingsView())
-
-        let model = FileIndexSettingsModel()
-        XCTAssertFalse(model.hasLoaded)
-        XCTAssertTrue(model.roots.isEmpty)
-        XCTAssertEqual(model.indexLocation, FileIndexPaths.root)
+    func testTheSkippedFoldersSurfaceIsReachedWithoutAHostProtocol() {
+        // Unlike every other shared surface here, it is constructed from
+        // nothing: the list belongs to no application.
+        XCTAssertNotNil(SkippedFoldersSettingsView())
 
         // Chrome a host can build its own rows from.
         XCTAssertNotNil(SettingsCard(title: "Index") { EmptyView() })

@@ -143,4 +143,68 @@ final class SkippedFoldersTests: XCTestCase {
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
         XCTAssertEqual(try SkippedFolders.changes().added, ["Pictures"])
     }
+
+    // MARK: - The settings card
+
+    func testTheCardKeepsTheTypedNameUntilAddingWorks() throws {
+        FileIndexPaths.prepare()
+        let damaged = Data("not json".utf8)
+        try damaged.write(to: SkippedFolders.file)
+        var card = SkippedFoldersList()
+        card.load()
+        XCTAssertEqual(
+            card.problem,
+            "Your saved names couldn't be read, so this is the built-in list."
+        )
+        try FileManager.default.removeItem(at: SkippedFolders.file)
+        card.load()
+        XCTAssertNil(card.problem)
+
+        try damaged.write(to: SkippedFolders.file)
+        card.newName = "Movies"
+        card.add()
+        XCTAssertEqual(
+            card.problem,
+            "Nothing changed: the saved list couldn't be read or written."
+        )
+        XCTAssertEqual(card.newName, "Movies")
+        XCTAssertFalse(card.names.contains("Movies"))
+
+        try FileManager.default.removeItem(at: SkippedFolders.file)
+        card.add()
+        XCTAssertNil(card.problem)
+        XCTAssertEqual(card.newName, "")
+        XCTAssertTrue(card.names.contains("Movies"))
+    }
+
+    func testTheCardSaysWhenRemovingFails() throws {
+        FileIndexPaths.prepare()
+        try Data("not json".utf8).write(to: SkippedFolders.file)
+        var card = SkippedFoldersList()
+        card.load()
+
+        card.remove("node_modules")
+        XCTAssertEqual(
+            card.problem,
+            "Nothing changed: the saved list couldn't be read or written."
+        )
+        XCTAssertTrue(card.names.contains("node_modules"))
+
+        try FileManager.default.removeItem(at: SkippedFolders.file)
+        card.remove("node_modules")
+        XCTAssertNil(card.problem)
+        XCTAssertFalse(card.names.contains("node_modules"))
+    }
+
+    func testTheCardMarksANameHomeOnlyUntilSomeoneAddsIt() {
+        var card = SkippedFoldersList()
+        card.load()
+        XCTAssertTrue(card.homeOnly.contains("Library"))
+        XCTAssertFalse(card.homeOnly.contains("node_modules"))
+
+        card.newName = "Library"
+        card.add()
+        XCTAssertTrue(card.names.contains("Library"))
+        XCTAssertFalse(card.homeOnly.contains("Library"))
+    }
 }
