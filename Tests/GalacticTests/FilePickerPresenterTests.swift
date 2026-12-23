@@ -7,9 +7,9 @@ import XCTest
 ///
 /// The focus and Escape machinery is shared with the cheat sheet and the inbox,
 /// so the assertions that matter here are the ones only this modal has: that the
-/// root and the corpus are asked for at open time, that an empty query is
-/// answered from the host's history without waiting for a walk, and that a
-/// query which is a path is not treated as a filter.
+/// root is asked for and read at open time, that an empty query is answered
+/// from the host's history without waiting for the read, and that a query which
+/// is a path is not treated as a filter.
 @MainActor
 final class FilePickerPresenterTests: XCTestCase {
 
@@ -36,12 +36,6 @@ final class FilePickerPresenterTests: XCTestCase {
     }
 
     /// A root that is genuinely elsewhere, rather than inside `dir`.
-    ///
-    /// The distinction is load-bearing now that a directory *inside* an
-    /// indexed root is served from that root's shards rather than walked
-    /// again. A test that means "a different tree" has to say so with a tree
-    /// that is actually different, or it is testing the nesting behaviour by
-    /// accident.
     private func sibling(_ name: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("picker-sibling-\(name)-\(UUID().uuidString)")
@@ -120,10 +114,10 @@ final class FilePickerPresenterTests: XCTestCase {
 
     // MARK: - The empty query
 
-    /// Answered from the host's own history, before any walk. Making a reader
-    /// wait for a tree to be indexed before they can reopen the file they just
+    /// Answered from the host's own history, before the read. Making a reader
+    /// wait for a folder to be read before they can reopen the file they just
     /// closed would be a wait for nothing.
-    func testAnEmptyQueryIsAnsweredWithoutWaitingForTheIndex() {
+    func testAnEmptyQueryIsAnsweredWithoutWaitingForTheRead() {
         let p = FilePickerPresenter()
         p.rootProvider = { [dir] in dir }
         var stack = ClosedTabStack()
@@ -217,7 +211,7 @@ final class FilePickerPresenterTests: XCTestCase {
         XCTAssertEqual(changed, 0)
     }
 
-    /// A path being typed is not a filter, so the corpus is not consulted — and
+    /// A path being typed is not a filter, so no file answers it — and
     /// the file rows go **at once**, before the directory is read.
     ///
     /// Reading a directory takes long enough to see, and what is showing while
@@ -289,163 +283,48 @@ final class FilePickerPresenterTests: XCTestCase {
         XCTAssertTrue(GalacticModals.isClaimingKeyboard)
     }
 
-    // MARK: - Keeping the index
+    // MARK: - Reading the folder
 
-    /// Wait for the walk to have *finished*, not merely to have reported a
-    /// count.
-    ///
-    /// A progress report satisfies "some entries are held" while the walk is
-    /// still running, so waiting on the count alone can return with the
-    /// presenter still correctly saying it is indexing — a race that was
-    /// always present and only became reliable once the store stopped sharing
-    /// the main actor.
-    private func waitForIndex(_ presenter: FilePickerPresenter) async {
-        await settleAsync("the index to land", on: presenter) {
-            presenter.indexedCount > 0 && !presenter.isIndexing
+    private func waitForReading(_ presenter: FilePickerPresenter) async {
+        await settleAsync("the folder to be read", on: presenter) {
+            presenter.readCount > 0 && !presenter.isReading
         }
     }
 
     @discardableResult
     private func write(_ name: String) throws -> URL {
         let url = dir.appendingPathComponent(name)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         try Data("x".utf8).write(to: url)
         return url
     }
 
-    /// A half-million-file ceiling is only usable if the walk does not happen
-    /// while a reader waits for a field, so a second open of the same root ranks
-    /// against what is already held.
-    @MainActor
-    func testASecondOpenOfTheSameRootDoesNotClaimToBeIndexing() async throws {
+    func testAFileMadeSinceTheLastOpenIsFoundOnTheNextOne() async throws {
         try write("a.swift")
         let presenter = FilePickerPresenter()
         presenter.rootProvider = { self.dir }
-
         presenter.present()
-        await waitForIndex(presenter)
-        XCTAssertFalse(presenter.isIndexing)
+        await waitForReading(presenter)
         presenter.dismiss()
 
+        try write("later_file.swift")
         presenter.present()
+        presenter.query = "laterfile"
 
-        XCTAssertFalse(presenter.isIndexing, "the tree is already walked")
-        // The count is the bug this pins. Reopening used to adopt nothing and
-        // report zero while the corpus sat in the cache untouched, which read as
-        // the walk restarting.
-        XCTAssertEqual(presenter.indexedCount, 1)
-        XCTAssertEqual(
-            presenter.rows.count, 0, "an empty query still offers history only"
-        )
-    }
-
-    /// A finished tree is never re-walked, whatever the reader does next. The
-    /// staleness window this replaced meant coming back to a root after ten
-    /// minutes replaced a complete corpus with one counting up from zero.
-    @MainActor
-    func testAFinishedTreeIsNotWalkedAgainOnALaterOpen() async throws {
-        try write("a.swift")
-        let presenter = FilePickerPresenter()
-        presenter.rootProvider = { self.dir }
-
-        presenter.present()
-        await waitForIndex(presenter)
-        presenter.dismiss()
-
-        // A file appearing after the walk is deliberately not found: noticing
-        // that is its own effort. What matters here is that nothing restarts.
-        try write("b.swift")
-        presenter.present()
-        try await Task.sleep(nanoseconds: 50_000_000)
-
-        XCTAssertFalse(presenter.isIndexing)
-        XCTAssertEqual(
-            presenter.indexedCount, 1, "the corpus was kept, not rebuilt"
-        )
-    }
-
-    /// Two opens must not become two enumerations. On a large root that was the
-    /// difference between a picker that is slow once and one that is slow every
-    /// time: each open added a walk, none had landed, so each looked like the
-    /// first.
-    @MainActor
-    func testASecondOpenDoesNotStartASecondWalkOfTheSameTree() async throws {
-        try write("a.swift")
-        let presenter = FilePickerPresenter()
-        var walks = 0
-        presenter.rootProvider = {
-            walks += 1
-            return self.dir
+        await settleAsync("the new file to be listed", on: presenter) {
+            presenter.rows.map(\.relativePath) == ["later_file.swift"]
         }
-
-        presenter.present()
-        presenter.dismiss()
-        presenter.present()
-        await waitForIndex(presenter)
-
-        // The provider is asked per open — that is by design — but only one walk
-        // may be in flight for a root at a time.
-        XCTAssertEqual(walks, 2)
-        XCTAssertEqual(presenter.indexedCount, 1)
     }
 
-    /// Coming back to a tree already walked is instant, because re-rooting is a
-    /// return trip rather than a departure.
-    @MainActor
-    func testATreeWalkedEarlierIsStillHeldAfterVisitingAnother() async throws {
-        try write("a.swift")
-        let other = try sibling("other")
-        try Data("x".utf8).write(to: other.appendingPathComponent("inner.rb"))
-
-        let presenter = FilePickerPresenter()
-        presenter.rootProvider = { self.dir }
-        presenter.present()
-        await waitForIndex(presenter)
-        presenter.dismiss()
-
-        presenter.rootProvider = { other }
-        presenter.present()
-        await waitForIndex(presenter)
-        presenter.dismiss()
-
-        presenter.rootProvider = { self.dir }
-        presenter.present()
-
-        XCTAssertFalse(
-            presenter.isIndexing, "the first tree was kept, not re-walked"
-        )
-    }
-
-    /// The held index is only good for the tree it was walked under. Ranking one
-    /// keystroke against the tree just left would be worse than showing nothing,
-    /// because nothing is obviously nothing.
-    @MainActor
-    func testADifferentRootHasNothingHeldForIt() async throws {
-        try write("a.swift")
-        let other = try sibling("unrelated")
-        try Data("x".utf8).write(to: other.appendingPathComponent("inner.rb"))
-
-        let presenter = FilePickerPresenter()
-        presenter.rootProvider = { self.dir }
-        presenter.present()
-        await waitForIndex(presenter)
-        presenter.dismiss()
-
-        presenter.rootProvider = { other }
-        presenter.present()
-
-        XCTAssertTrue(
-            presenter.isIndexing, "a different root has nothing held for it"
-        )
-    }
-
-    /// What the held index is for: a query answered from it without a walk.
-    @MainActor
-    func testAHeldIndexAnswersAQueryOnTheNextOpen() async throws {
+    func testAQueryIsAnsweredOnTheNextOpen() async throws {
         try write("user_model.swift")
         let presenter = FilePickerPresenter()
         presenter.rootProvider = { self.dir }
         presenter.present()
-        await waitForIndex(presenter)
+        await waitForReading(presenter)
         presenter.dismiss()
 
         presenter.present()
@@ -458,6 +337,375 @@ final class FilePickerPresenterTests: XCTestCase {
         XCTAssertEqual(
             presenter.rows.map(\.relativePath), ["user_model.swift"]
         )
+    }
+
+    // MARK: - Searching deeper
+
+    /// The list the last `stoppedShort` picker is reading.
+    private weak var latestListing: FileListing?
+
+    /// A picker whose reads stop at the top level.
+    private func stoppedShort() async -> FilePickerPresenter {
+        let presenter = FilePickerPresenter()
+        presenter.rootProvider = { [dir] in dir }
+        presenter.makeListing = { root in
+            let listing = FileListing(root: root, timeLimit: 0)
+            self.latestListing = listing
+            return listing
+        }
+        presenter.present()
+        await waitForReading(presenter)
+        return presenter
+    }
+
+    /// Two files at the top that answer "note" poorly, and one below that
+    /// answers it well, so it ranks above them when it arrives.
+    private func writeNotes() throws {
+        try write("nxxoxxtxxe.md")
+        try write("nyyoyytyye.md")
+        try write("sub/note.md")
+    }
+
+    private func searchingNotes() async -> FilePickerPresenter {
+        let presenter = await stoppedShort()
+        presenter.query = "note"
+        await settleAsync("the top files to match", on: presenter) {
+            presenter.rows.count == 2 && !presenter.isReading
+                && presenter.filterTask == nil
+        }
+        return presenter
+    }
+
+    private func finishSearchingDeeper(
+        _ presenter: FilePickerPresenter, expecting count: Int
+    ) async {
+        await settleAsync("the deeper search to finish", on: presenter) {
+            presenter.deeper == .none && presenter.rows.count == count
+        }
+    }
+
+    func testSearchDeeperIsOfferedOnlyWithAQuery() async throws {
+        try write("alpha/one.swift")
+        let presenter = await stoppedShort()
+
+        XCTAssertEqual(presenter.deeper, .none)
+        XCTAssertEqual(presenter.levelsRead, 1)
+
+        presenter.query = "zzz"
+        XCTAssertEqual(presenter.deeper, .offered)
+
+        presenter.query = ""
+        XCTAssertEqual(presenter.deeper, .none)
+    }
+
+    func testTypingAFoldersNameFindsAFileInsideIt() async throws {
+        try write("alpha/one.swift")
+        try write("beta/three.swift")
+        let presenter = await stoppedShort()
+
+        presenter.query = "alpha one"
+
+        await settleAsync("the named folder to be read", on: presenter) {
+            presenter.rows.map(\.relativePath) == ["alpha/one.swift"]
+        }
+    }
+
+    func testAReopenedPickerReadsTheNamedFolderAgain() async throws {
+        try write("alpha/one.swift")
+        let presenter = await stoppedShort()
+        presenter.query = "alpha one"
+        await settleAsync("the named folder to be read", on: presenter) {
+            !presenter.rows.isEmpty
+        }
+        presenter.dismiss()
+
+        presenter.present()
+
+        XCTAssertEqual(presenter.query, "alpha one")
+        await settleAsync("the named folder to be read again", on: presenter) {
+            presenter.rows.map(\.relativePath) == ["alpha/one.swift"]
+        }
+    }
+
+    func testSearchingDeeperFindsTheRestAndTheRowGoes() async throws {
+        try write("top.swift")
+        try write("alpha/one.swift")
+        try write("alpha/deep/two.swift")
+        let presenter = await stoppedShort()
+        presenter.query = "swift"
+        await settleAsync("the top file to match", on: presenter) {
+            presenter.rows.map(\.relativePath) == ["top.swift"]
+        }
+
+        presenter.searchDeeper()
+        XCTAssertEqual(presenter.deeper, .running)
+        await finishSearchingDeeper(presenter, expecting: 3)
+
+        XCTAssertEqual(
+            presenter.rows.map(\.relativePath).sorted(),
+            ["alpha/deep/two.swift", "alpha/one.swift", "top.swift"]
+        )
+        XCTAssertNil(presenter.levelsRead)
+    }
+
+    func testWithNoMatchReturnGoesDeeper() async throws {
+        try write("alpha/one.swift")
+        let presenter = await stoppedShort()
+        var opened = 0
+        presenter.onOpen = { _ in opened += 1 }
+        presenter.query = "one"
+        await settleAsync("the last row to be highlighted", on: presenter) {
+            presenter.isDeeperSelected
+        }
+        XCTAssertTrue(presenter.rows.isEmpty)
+
+        presenter.commit()
+        await finishSearchingDeeper(presenter, expecting: 1)
+
+        XCTAssertFalse(presenter.isDeeperSelected)
+        XCTAssertEqual(presenter.selectedIndex, 0)
+        XCTAssertTrue(presenter.isPresented)
+        XCTAssertEqual(opened, 0)
+    }
+
+    func testARowTheReaderMovedToKeepsTheHighlight() async throws {
+        try writeNotes()
+        let presenter = await searchingNotes()
+        presenter.moveSelection(by: 1)
+        let held = presenter.rows[1].id
+
+        presenter.searchDeeper()
+        await finishSearchingDeeper(presenter, expecting: 3)
+
+        XCTAssertEqual(
+            presenter.rows.first?.relativePath, "sub/note.md",
+            "precondition: the file that arrived ranks above"
+        )
+        XCTAssertEqual(presenter.rows[presenter.selectedIndex].id, held)
+    }
+
+    func testUntilTheReaderMovesTheFirstRowHasTheHighlight() async throws {
+        try writeNotes()
+        let presenter = await searchingNotes()
+
+        presenter.searchDeeper()
+        await finishSearchingDeeper(presenter, expecting: 3)
+
+        XCTAssertEqual(presenter.selectedIndex, 0)
+        XCTAssertEqual(presenter.rows.first?.relativePath, "sub/note.md")
+    }
+
+    func testDownFromTheLastRowReachesSearchDeeperAndUpComesBack()
+        async throws
+    {
+        try writeNotes()
+        let presenter = await searchingNotes()
+
+        presenter.moveSelection(by: 1)
+        XCTAssertFalse(presenter.isDeeperSelected)
+        presenter.moveSelection(by: 1)
+        XCTAssertTrue(presenter.isDeeperSelected)
+        presenter.moveSelection(by: 1)
+        XCTAssertTrue(presenter.isDeeperSelected, "and no further")
+
+        presenter.moveSelection(by: -1)
+        XCTAssertFalse(presenter.isDeeperSelected)
+        XCTAssertEqual(presenter.selectedIndex, 1)
+    }
+
+    func testCommandReturnOnTheLastRowOpensNothing() async throws {
+        try writeNotes()
+        let presenter = await searchingNotes()
+        var opened = 0
+        presenter.onOpen = { _ in opened += 1 }
+        presenter.moveSelection(by: 2)
+        presenter.moveSelection(by: 1)
+        XCTAssertTrue(presenter.isDeeperSelected)
+
+        presenter.commit(keepingOpen: true)
+
+        XCTAssertEqual(presenter.deeper, .running)
+        XCTAssertEqual(opened, 0)
+    }
+
+    // MARK: - Searching deeper from Browse
+
+    private func browsingNotes() async -> FilePickerPresenter {
+        let presenter = await searchingNotes()
+        // With the query already typed, Browse reads nothing from disk that
+        // could land later and start a match of its own.
+        presenter.selectMode(.browse)
+        await settleAsync("the tree to match", on: presenter) {
+            presenter.filterTask == nil && presenter.treeRows.count == 3
+        }
+        return presenter
+    }
+
+    func testBrowsesFilterFindsAFileAfterSearchingDeeper() async throws {
+        try writeNotes()
+        let presenter = await browsingNotes()
+        let deep = FilePaths.canonical(dir) + "/sub/note.md"
+
+        presenter.searchDeeper()
+
+        await settleAsync("the deeper file to show", on: presenter) {
+            presenter.treeRows.contains { $0.path == deep }
+        }
+    }
+
+    func testATreeRowTheReaderMovedToKeepsTheHighlight() async throws {
+        try writeNotes()
+        let presenter = await browsingNotes()
+        presenter.moveTreeSelection(by: 2)
+        let held = presenter.treeRows[presenter.treeSelectedIndex].path
+
+        presenter.searchDeeper()
+        await settleAsync("the deeper search to finish", on: presenter) {
+            presenter.deeper == .none && presenter.treeRows.count == 5
+        }
+
+        XCTAssertEqual(
+            presenter.treeRows[presenter.treeSelectedIndex].path, held
+        )
+    }
+
+    /// A click selects a row and then acts on the selection.
+    func testClickingATreeRowTakesTheHighlightOffTheLastRow() async throws {
+        try writeNotes()
+        let presenter = await browsingNotes()
+        for _ in presenter.treeRows { presenter.moveTreeSelection(by: 1) }
+        XCTAssertTrue(presenter.isDeeperSelected)
+
+        presenter.selectTreeRow(presenter.treeRows[1])
+
+        XCTAssertFalse(presenter.isDeeperSelected)
+        XCTAssertEqual(presenter.treeSelectedIndex, 1)
+    }
+
+    // MARK: - Files arriving during a match
+
+    /// Holds the first match it sees until released, and counts them all.
+    @MainActor
+    private final class HeldMatch {
+        private(set) var starts = 0
+        let isHeld = XCTestExpectation(description: "a match is held")
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func pass() async {
+            starts += 1
+            guard starts == 1 else { return }
+            await withCheckedContinuation {
+                continuation = $0
+                isHeld.fulfill()
+            }
+        }
+
+        func release() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    /// Hold the next match, then let the rest of the folder arrive behind it
+    /// in several batches.
+    private func holdAMatchWhileTheRestArrives(
+        _ presenter: FilePickerPresenter
+    ) async throws -> HeldMatch {
+        let held = HeldMatch()
+        presenter.willMatch = { await held.pass() }
+        let listing = try XCTUnwrap(latestListing)
+
+        listing.onChange()
+        await fulfillment(of: [held.isHeld], timeout: Self.presenterHangGuard)
+        presenter.searchDeeper()
+        await settleAsync("the rest to be read", on: presenter) {
+            presenter.deeper == .none
+        }
+        for _ in 0..<3 { listing.onChange() }
+
+        XCTAssertEqual(held.starts, 1, "the running match was left to finish")
+        return held
+    }
+
+    func testArrivalsDuringAMatchStartOneMoreForTheRankedList() async throws {
+        try writeNotes()
+        let presenter = await searchingNotes()
+        let held = try await holdAMatchWhileTheRestArrives(presenter)
+
+        held.release()
+        await settleAsync("the matches to end", on: presenter) {
+            presenter.filterTask == nil && presenter.rows.count == 3
+        }
+
+        XCTAssertEqual(held.starts, 2)
+        XCTAssertEqual(presenter.rows.first?.relativePath, "sub/note.md")
+    }
+
+    func testArrivalsDuringAMatchStartOneMoreForTheTree() async throws {
+        try writeNotes()
+        let presenter = await browsingNotes()
+        let held = try await holdAMatchWhileTheRestArrives(presenter)
+
+        held.release()
+        await settleAsync("the matches to end", on: presenter) {
+            presenter.filterTask == nil && presenter.treeRows.count == 5
+        }
+
+        XCTAssertEqual(held.starts, 2)
+    }
+
+    func testAMatchCancelledByEmptyingTheQueryOwesNoOther() async throws {
+        try writeNotes()
+        let presenter = await searchingNotes()
+        let held = try await holdAMatchWhileTheRestArrives(presenter)
+        let cancelled = try XCTUnwrap(presenter.filterTask)
+
+        presenter.query = ""
+        held.release()
+        await cancelled.value
+
+        XCTAssertEqual(held.starts, 1)
+        XCTAssertNil(presenter.filterTask)
+        XCTAssertTrue(presenter.rows.isEmpty, "the history, which is empty")
+    }
+
+    // MARK: - Dropping the list
+
+    private struct Weakly { weak var listing: FileListing? }
+
+    func testChangingTheFolderAndClosingDropTheOldList() async throws {
+        try write("a.swift")
+        let other = try sibling("other")
+        try Data("x".utf8).write(to: other.appendingPathComponent("inner.rb"))
+        var made: [Weakly] = []
+        let presenter = FilePickerPresenter()
+        presenter.rootProvider = { self.dir }
+        presenter.makeListing = { root in
+            let listing = FileListing(root: root)
+            made.append(Weakly(listing: listing))
+            return listing
+        }
+        presenter.present()
+        await waitForReading(presenter)
+
+        // A folder row is how a new root is chosen from the list.
+        presenter.open(
+            FilePickerItem(url: other, relativePath: "other", source: .folder)
+        )
+
+        XCTAssertEqual(made.count, 2)
+        XCTAssertNil(made.first?.listing, "the old folder's list is gone")
+        await waitForReading(presenter)
+        presenter.query = "r"
+        await settleAsync("the new folder to answer", on: presenter) {
+            presenter.rows.map(\.relativePath) == ["inner.rb"]
+        }
+
+        presenter.dismiss()
+
+        XCTAssertNil(made.last?.listing, "and closing drops the new one")
+        XCTAssertEqual(presenter.readCount, 0)
+        XCTAssertEqual(presenter.deeper, .none)
     }
 
     // MARK: - Remembering where it was left
@@ -530,9 +778,9 @@ final class FilePickerPresenterTests: XCTestCase {
 
         let p = opened(owner: "one", root: dir)
         p.selectMode(.browse)
-        // Typed while the walk is still going, which is the ordinary case and
-        // used to leave the tree empty for good: the walk finishing refreshed
-        // the ranked list instead of the tree.
+        // Typed while the folder is still being read, which is the ordinary
+        // case: the read finishing has to refresh the tree, not the ranked
+        // list.
         p.query = "userthing"
         settle("the filter to land", on: p) { p.treeRows.count > 1 }
         let filtered = p.treeRows.map(\.path)
@@ -574,7 +822,7 @@ final class FilePickerPresenterTests: XCTestCase {
         let p = opened(owner: "one", root: dir)
         p.selectMode(.browse)
         p.query = "userthing"
-        settle("the corpus to answer once", on: p) { p.treeRows.count > 1 }
+        settle("the filter to answer once", on: p) { p.treeRows.count > 1 }
         XCTAssertFalse(
             p.treeRows.contains { $0.path.hasSuffix("unrelated.md") },
             "precondition: the filter is actually filtering"

@@ -26,6 +26,7 @@ struct FileTreeView: View {
                         FileTreeRow(
                             row: row,
                             isSelected: index == presenter.treeSelectedIndex
+                                && !presenter.isDeeperSelected
                         )
                         .id(row.id)
                         .reportingTopRow(id: row.id, in: Self.space)

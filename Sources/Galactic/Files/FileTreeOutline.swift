@@ -22,10 +22,10 @@ import Foundation
 /// ### Two sources, never mixed
 ///
 /// Browsing is answered from **disk**, one directory per expansion, because the
-/// index deliberately skips names a browser must still show — `node_modules`,
-/// `.git`, `build`. Filtering is answered from the **index**, because it has to
-/// reach the whole tree at once and walking the disk to do that is the
-/// thirty-eight-second walk the index exists to avoid.
+/// picker's list deliberately skips names a browser must still show —
+/// `node_modules`, `.git`, `build`. Filtering is answered from that **list**,
+/// because it has to reach the whole tree at once and reading the disk on every
+/// keystroke to do that is far too slow.
 ///
 /// They never have to agree, because they are never both answering: an
 /// unfiltered tree is built by expansion, a filtered one from the matches. So

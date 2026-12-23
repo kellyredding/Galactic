@@ -10,10 +10,10 @@ import Foundation
 /// Every rule below is a measured trap rather than a preference, which is why
 /// this is not three lines.
 ///
-/// **Answered from disk rather than from the index, deliberately.** The index
-/// skips names a browser must still show: `node_modules`, `.git`, `build`, and
-/// `Library` under a home directory. A corpus-answered expansion could not
-/// reach any of them, and a file browser that omits directories visibly on disk
+/// **Answered from disk rather than from the picker's list, deliberately.** The
+/// list skips names a browser must still show: `node_modules`, `.git`, `build`,
+/// and `Library` under a home directory. An expansion answered from it could
+/// not reach any of them, and a file browser that omits directories visibly on disk
 /// is lying rather than filtering.
 enum FileDirectoryReader {
 

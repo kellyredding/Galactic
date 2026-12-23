@@ -5,12 +5,11 @@ import Foundation
 /// Its own type because the answer is policy rather than path arithmetic, and
 /// the policy has a cliff in it. Climbing until the root contains the file is
 /// the lowest common ancestor of the two, and for a file on another volume or
-/// under `/tmp` that is `/` — a tree nobody browses, and the one root no
-/// existing corpus covers, so it would be walked from cold.
+/// under `/tmp` that is `/` — a tree nobody browses, and far the widest one the
+/// picker could be asked to read.
 ///
-/// The home directory is not that case and is a fine answer: it is already an
-/// adopted root, and every project beneath it is served by it rather than
-/// walked separately.
+/// The home directory is not that case and is a fine answer: it is a folder a
+/// reader knows, and every project is beneath it.
 public enum FileRevealRoot {
 
     /// - Parameters:

@@ -23,10 +23,10 @@ import Foundation
 ///
 /// ### What is resolved when
 ///
-/// The **root and the corpus** are asked for as the picker opens, because a
-/// reader who has been working has moved the root since the last time and an
-/// index built earlier would search the wrong tree. The **query** is live, and
-/// filtering happens off the main actor.
+/// The **root** is asked for, and its files are read, as the picker opens,
+/// because a reader who has been working has moved the root since the last
+/// time. The list is freed on close. The **query** is live, and filtering
+/// happens off the main actor.
 ///
 /// Unlike the cheat sheet, nothing here is derived from focus, so there is no
 /// snapshot to hold: the sheet freezes its rows because its own search field
@@ -42,8 +42,12 @@ public final class FilePickerPresenter: ObservableObject {
     @Published public var query = "" {
         didSet {
             guard query != oldValue else { return }
-            // Only the mode on screen is rebuilt. Both would mean two corpus
-            // scans per keystroke to show one of them.
+            selectionWasMoved = false
+            isDeeperSelected = false
+            listing?.readFolders(named: FileListing.folderWords(in: query))
+            updateDeeper()
+            // Only the mode on screen is rebuilt. Both would mean two scans
+            // of the list per keystroke to show one of them.
             refreshApplicableRows()
         }
     }
@@ -157,22 +161,22 @@ public final class FilePickerPresenter: ObservableObject {
     /// they cannot see.
     private var route: String? { root?.path }
 
-    /// True while the corpus is being walked, so the view can say so rather than
-    /// looking like a picker with no matches.
-    @Published public private(set) var isIndexing = false
+    public enum DeeperSearch: Equatable { case none, offered, running }
 
-    /// True when the walk stopped at its ceiling. Surfaced rather than swallowed:
-    /// a reader ranking against half a tree should know that is what they are
-    /// doing.
-    @Published public private(set) var corpusWasTruncated = false
+    /// Reading the top of the folder, or a folder being typed.
+    @Published public private(set) var isReading = false
+    @Published public private(set) var readCount = 0
+    /// Levels the first read finished, when it stopped short of the bottom.
+    @Published public private(set) var levelsRead: Int?
+    /// The last row, "Search deeper" or "Stop".
+    @Published public private(set) var deeper = DeeperSearch.none
+    @Published public private(set) var isDeeperSelected = false
 
-    /// How many files the walk actually indexed.
-    ///
-    /// Shown when the walk stopped short, because "part of the tree" is not
-    /// something a reader can act on and a number is: it says how much was
-    /// searched and implies what to do about it — narrow the root, or widen what
-    /// is skipped.
-    @Published public private(set) var indexedCount = 0
+    /// Whether the reader moved the highlight. Until then it's the first row's.
+    private var selectionWasMoved = false
+    private var listing: FileListing?
+    /// Replaced by tests, to stop a read at the top level.
+    var makeListing: @MainActor (URL) -> FileListing = { FileListing(root: $0) }
 
     // MARK: - What the host supplies
 
@@ -209,7 +213,15 @@ public final class FilePickerPresenter: ObservableObject {
 
     /// Cancelled on every keystroke, so a slow filter over a large tree cannot
     /// land after the query it was answering has been typed past.
-    private var filterTask: Task<Void, Never>?
+    ///
+    /// Nil once it has landed or been cancelled.
+    private(set) var filterTask: Task<Void, Never>?
+
+    /// Files arrived while the running match ranked, so one more is owed.
+    private var filesArrivedSinceMatch = false
+
+    /// Replaced by tests, to hold a match running and to count them.
+    var willMatch: @MainActor () async -> Void = {}
 
     /// The flag the *running* scan reads.
     ///
@@ -265,25 +277,22 @@ public final class FilePickerPresenter: ObservableObject {
         focus.adopt(from: FileSearchPresenter.shared.focus)
         focus.adopt(from: FileSetSwitcherPresenter.shared.focus)
         isPresented = true
-        // Offered before the walk starts, and not after it. What an empty query
-        // shows — closed files, then recent ones — is the host's own history and
-        // owes the corpus nothing, so making a reader watch a tree be indexed
-        // before they can press Return on the file they just closed would be a
-        // wait for no reason.
+        // Offered before the read starts. What an empty query shows — closed
+        // files, then recent ones — is the host's own history and needs no
+        // list of files.
         // **Mode-aware, and that is not a tidiness point.** `refreshRows` begins
         // by cancelling the running scan, so calling it unconditionally here
         // killed the scan that a restored Browse filter had just started — and
         // the tree was left holding the unfiltered rows from the pass before it,
         // with the query still in the field claiming to have been applied.
         refreshApplicableRows()
-        buildIndex()
+        startListing()
     }
 
     public func dismiss() {
         rememberState()
         isPresented = false
-        filterTask?.cancel()
-        filterTask = nil
+        dropListing()
         focus.disarm()
     }
 
@@ -351,14 +360,50 @@ public final class FilePickerPresenter: ObservableObject {
     // MARK: - Choosing
 
     public func moveSelection(by delta: Int) {
+        // With nothing listed there is nothing to step up to.
+        if rows.isEmpty, delta < 0 { return }
+        if stepDeeperRow(by: delta, isAtEnd: selectedIndex >= rows.count - 1) {
+            // The list may have shrunk while the last row was highlighted.
+            selectedIndex = max(0, min(rows.count - 1, selectedIndex))
+            return
+        }
         guard !rows.isEmpty else { return }
         selectedIndex = max(0, min(rows.count - 1, selectedIndex + delta))
+    }
+
+    /// Whether this step was onto, off or along "Search deeper".
+    private func stepDeeperRow(by delta: Int, isAtEnd: Bool) -> Bool {
+        selectionWasMoved = true
+        if isDeeperSelected {
+            if delta < 0 { isDeeperSelected = false }
+            return true
+        }
+        guard delta > 0, isAtEnd, deeper != .none else { return false }
+        isDeeperSelected = true
+        return true
     }
 
     /// Back to the first row.
     private func resetSelection() {
         selectedIndex = 0
+        selectionWasMoved = false
+        isDeeperSelected = false
         claimSearchScroll()
+    }
+
+    /// A row the reader moved to keeps the highlight as files arrive.
+    private func place(_ matched: [FilePickerItem]) {
+        let held = selectionWasMoved && rows.indices.contains(selectedIndex)
+            ? rows[selectedIndex].id : nil
+        rows = matched
+        if selectionWasMoved, isDeeperSelected { return }
+        if let held, let index = matched.firstIndex(where: { $0.id == held }) {
+            selectedIndex = index
+            return
+        }
+        resetSelection()
+        // Nothing to open, so Return goes deeper.
+        isDeeperSelected = matched.isEmpty && deeper != .none && !isReading
     }
 
     /// Ask to scroll the ranked list back, the first pass its row appears on.
@@ -384,8 +429,21 @@ public final class FilePickerPresenter: ObservableObject {
     /// consequence of asking one field what it was being used for. The field
     /// above answers paths now, so this answers rows.
     public func commit(keepingOpen: Bool = false) {
+        if isDeeperSelected {
+            searchDeeper()
+            return
+        }
         guard rows.indices.contains(selectedIndex) else { return }
         activate(rows[selectedIndex], keepingOpen: keepingOpen)
+    }
+
+    /// The last row: read the rest of the folder, or stop reading it.
+    public func searchDeeper() {
+        switch deeper {
+        case .offered: listing?.readEverything()
+        case .running: listing?.stop()
+        case .none: break
+        }
     }
 
     public func open(_ item: FilePickerItem, keepingOpen: Bool = false) {
@@ -409,7 +467,12 @@ public final class FilePickerPresenter: ObservableObject {
             changeRoot(to: item.url)
             return
         }
-        if !keepingOpen { dismiss() }
+        if keepingOpen {
+            // Files still arriving must not move the highlight.
+            selectionWasMoved = true
+        } else {
+            dismiss()
+        }
         onOpen(item.url)
     }
 
@@ -418,11 +481,12 @@ public final class FilePickerPresenter: ObservableObject {
     public func selectMode(_ next: FilePickerMode) {
         guard next != mode else { return }
         mode = next
+        // The highlight on the last row belongs to the list being left.
+        isDeeperSelected = false
         // The outgoing mode's scan is poisoned on the way out, the same way a
         // keystroke poisons the previous one: switching tabs is as much a
         // change of question as typing is.
-        filterTask?.cancel()
-        filterCancellation.cancel()
+        cancelMatch()
         refreshApplicableRows()
     }
 
@@ -435,7 +499,7 @@ public final class FilePickerPresenter: ObservableObject {
     /// to it.
     ///
     /// **The query is cleared first, and that is a mechanism rather than a
-    /// courtesy.** With one set, `refreshTree` builds from the index via
+    /// courtesy.** With one set, `refreshTree` builds from the listing via
     /// `rows(root:matching:)`, which never reads `expandedByReader` — so the
     /// chain below would not be overridden, it would be unread.
     ///
@@ -497,10 +561,18 @@ public final class FilePickerPresenter: ObservableObject {
 
     /// Rebuild the tree from whichever source the query calls for.
     ///
-    /// A filter is answered by the **index** and browsing by the **disk**, and
-    /// they are never both answering — see `FileTreeOutline` for why that means
-    /// they never have to be reconciled.
-    private func refreshTree() {
+    /// A filter is answered by the **listing** and browsing by the **disk**,
+    /// and they are never both answering — see `FileTreeOutline` for why that
+    /// means they never have to be reconciled.
+    private func refreshTree(afterReading: Bool = false) {
+        // **The running filter is poisoned on the way out of a filter, not only
+        // on the way into another one.** Otherwise a scan for a query just
+        // deleted is free to land afterwards and repaint the tree with its
+        // matches — rows highlighted under an empty field, with the expansion
+        // the reader is actually browsing replaced by whatever matched. Reached
+        // by clearing a query faster than it answers, and by revealing a file
+        // while one is running.
+        cancelMatch()
         guard let root else {
             treeRows = []
             return
@@ -509,17 +581,6 @@ public final class FilePickerPresenter: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !trimmed.isEmpty else {
-            // **The running filter is poisoned on the way out of a filter, not
-            // only on the way into another one.** Cancelling only in the
-            // filtered branch below left a scan for the query just deleted free
-            // to land afterwards and repaint the tree with its matches — rows
-            // highlighted under an empty field, with the expansion the reader
-            // is actually browsing replaced by whatever matched. Reached by
-            // clearing a query faster than it answers, and by revealing a file
-            // while one is running.
-            filterTask?.cancel()
-            filterTask = nil
-            filterCancellation.cancel()
             treeRows = outline.rows(root: canonical) { [weak self] path in
                 self?.children(of: path) ?? []
             }
@@ -527,35 +588,40 @@ public final class FilePickerPresenter: ObservableObject {
             return
         }
 
-        let slices = FileIndexSnapshot.shared.slices(forCanonicalRoot: canonical)
+        let slices = listing?.slices ?? []
         guard !slices.isEmpty else {
             treeRows = []
             return
         }
 
-        filterCancellation.cancel()
-        let cancellation = FileMatcher.Cancellation()
-        filterCancellation = cancellation
-        filterTask = Task {
-            let matched = await Task.detached(priority: .userInitiated) {
-                FilePickerRanking.matches(
-                    slices, query: trimmed, relativeTo: canonical,
-                    cancellation: cancellation
+        startMatch(slices, query: trimmed, root: canonical) {
+            self.placeTree($0, root: canonical, afterReading: afterReading)
+        }
+    }
+
+    private func placeTree(
+        _ matched: [FilePickerItem], root: String, afterReading: Bool
+    ) {
+        let keepsPlace = afterReading && selectionWasMoved
+        // Claimed by path, since new files move the rows.
+        let held = keepsPlace ? selectedTreeRow?.path : nil
+        if let held { pendingSelection = held }
+        treeRows = outline.rows(
+            root: root,
+            matching: matched.map {
+                // `relativePath` is what the offsets index, which is the same
+                // string the ranked list highlights — so one match is
+                // highlighted identically whichever tab shows it.
+                FileTreeOutline.Match(
+                    path: $0.url.path, highlighted: $0.matchedOffsets
                 )
-            }.value
-            guard !Task.isCancelled, !cancellation.isCancelled else { return }
-            treeRows = outline.rows(
-                root: canonical,
-                matching: matched.map {
-                    // `relativePath` is what the offsets index, which is the
-                    // same string the ranked list highlights — so one match is
-                    // highlighted identically whichever tab shows it.
-                    FileTreeOutline.Match(
-                        path: $0.url.path, highlighted: $0.matchedOffsets
-                    )
-                }
-            )
-            clampTreeSelection()
+            }
+        )
+        clampTreeSelection()
+        if held != nil { pendingSelection = nil }
+        if !keepsPlace {
+            // Nothing to open, so Return goes deeper.
+            isDeeperSelected = matched.isEmpty && deeper != .none && !isReading
         }
     }
 
@@ -582,7 +648,7 @@ public final class FilePickerPresenter: ObservableObject {
             self.loadingChildren.remove(path)
             self.childCache[path] = entries
             // Only the browsing tree reads this cache; a filter's rows come
-            // from the index and would be rebuilt from nothing.
+            // from the listing and would be rebuilt from nothing.
             if self.mode == .browse { self.refreshTree() }
         }
         return []
@@ -619,6 +685,15 @@ public final class FilePickerPresenter: ObservableObject {
     }
 
     public func moveTreeSelection(by delta: Int) {
+        if treeRows.isEmpty, delta < 0 { return }
+        if stepDeeperRow(
+            by: delta, isAtEnd: treeSelectedIndex >= treeRows.count - 1
+        ) {
+            treeSelectedIndex = max(
+                0, min(treeRows.count - 1, treeSelectedIndex)
+            )
+            return
+        }
         guard !treeRows.isEmpty else { return }
         treeSelectedIndex = min(
             max(0, treeSelectedIndex + delta), treeRows.count - 1
@@ -643,6 +718,9 @@ public final class FilePickerPresenter: ObservableObject {
             return
         }
         treeSelectedIndex = index
+        // A click acts on the selection next, so the row clicked must be it.
+        selectionWasMoved = true
+        isDeeperSelected = false
     }
 
     private var selectedTreeRow: FileTreeOutline.Row? {
@@ -694,9 +772,17 @@ public final class FilePickerPresenter: ObservableObject {
     /// merely expanded. Both leave the picker up, which is what makes them one
     /// key rather than two that happen to share a chord.
     public func activateSelectedTreeRow(keepingOpen: Bool = false) {
+        if isDeeperSelected {
+            searchDeeper()
+            return
+        }
         guard let row = selectedTreeRow else { return }
         guard row.isDirectory else {
-            if !keepingOpen { dismiss() }
+            if keepingOpen {
+                selectionWasMoved = true
+            } else {
+                dismiss()
+            }
             onOpen(URL(fileURLWithPath: row.path))
             return
         }
@@ -736,86 +822,71 @@ public final class FilePickerPresenter: ObservableObject {
         // re-rooted: every expansion in it names a path that is no longer where
         // the reader is.
         resetBrowseState()
-        buildIndex()
+        startListing()
         if mode == .browse { refreshTree() }
     }
 
 
-    // MARK: - The corpus
+    // MARK: - The files
 
-    /// Walk the root, reusing what is already held for it.
+    /// Read the root afresh. The list is kept only while the picker shows that
+    /// root, so a file made since the last open is found on the next one.
     ///
-    /// **The index survives an open**, which a half-million-file ceiling makes
-    /// mandatory rather than merely nice: walking a large tree takes seconds, and
-    /// a reader pressing ⌘T is asking for a field to type into, not for a
-    /// filesystem to be enumerated. So a held index for the same root is shown
-    /// immediately and refreshed underneath — the reader ranks against what was
-    /// there a moment ago while the walk catches up, and a file created since
-    /// appears when it lands.
-    ///
-    /// A *different* root shows nothing rather than the tree just left — showing
-    /// yesterday's tree under today's heading is worse than showing nothing,
-    /// because nothing is obviously nothing — but the tree just left is kept,
-    /// because re-rooting is usually a return trip.
-    private func buildIndex() {
+    /// The rows showing are left alone: under an empty query they are the
+    /// host's own history, which needs no list of files.
+    private func startListing() {
+        dropListing()
         guard let root else {
             rows = []
             return
         }
-
-        let canonical = FilePaths.canonical(root)
-        let snapshot = FileIndexSnapshot.shared
-        let held = snapshot.hasCorpus(forCanonicalRoot: canonical) ? true : false
-
-        // The rows are deliberately left alone when there is nothing held. What
-        // is showing at this moment is the closed-and-recent list `present()`
-        // offered before the walk started — the host's own history, which owes
-        // the corpus nothing — and clearing it made a reader watch a tree be
-        // indexed before they could reopen the file they just closed.
-        indexedCount = snapshot.indexedCount(forCanonicalRoot: canonical)
-        corpusWasTruncated = false
-
-        // Said while there is nothing at all to rank against. Opening never
-        // re-walks a root it already holds, so this never says "indexing…"
-        // twice for the same tree. The sweep does rewalk, shard by shard, and
-        // deliberately does not touch this: a background refresh of a corpus
-        // that already answers queries is not something to interrupt a reader
-        // with.
-        isIndexing = !held
-
-        // Started rather than awaited: the walk is the store's business now,
-        // and this function's job is to have said "indexing…" before it
-        // returns.
-        Task {
-            await FileCorpusStore.shared.index(
-                root: root,
-                onProgress: { [weak self] count in
-                    // A count, and only a count.
-                    //
-                    // The index this replaced handed back *batches of files*,
-                    // and every batch drove a full re-rank: sixty-three
-                    // overlapping ranking passes for one walk, none of them
-                    // stoppable, fifteen cores busy. Progress moves a number.
-                    // Rows move when the walk finishes, or when the reader
-                    // types.
-                    guard let self, let current = self.root,
-                        FilePaths.canonical(current) == canonical
-                    else { return }
-                    self.indexedCount = count
-                },
-                onFinished: { [weak self] in
-                    guard let self, let current = self.root,
-                        FilePaths.canonical(current) == canonical
-                    else { return }
-                    self.indexedCount = FileIndexSnapshot.shared
-                        .indexedCount(forCanonicalRoot: canonical)
-                    self.isIndexing = false
-                    self.refreshApplicableRows()
-                }
-            )
+        let listing = makeListing(root)
+        listing.onChange = { [weak self, weak listing] in
+            guard let self, let listing, self.listing === listing else { return }
+            self.listingChanged(listing)
         }
+        self.listing = listing
+        listing.readTop()
+        // A reopened picker comes back with its query already typed.
+        listing.readFolders(named: FileListing.folderWords(in: query))
+    }
 
-        refreshApplicableRows()
+    private func dropListing() {
+        cancelMatch()
+        listing?.stop()
+        listing = nil
+        isReading = false
+        readCount = 0
+        levelsRead = nil
+        deeper = .none
+        isDeeperSelected = false
+    }
+
+    private func listingChanged(_ listing: FileListing) {
+        readCount = listing.entryCount
+        isReading = listing.reading == .top || listing.reading == .named
+        levelsRead = listing.hasUnread && listing.reading != .top
+            ? listing.levelsRead : nil
+        updateDeeper()
+        // An empty query shows history, or folders read from disk: not this list.
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        refreshApplicableRows(afterReading: true)
+    }
+
+    private func updateDeeper() {
+        let hasQuery =
+            !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let listing, listing.reading == .everything {
+            deeper = .running
+        } else if let listing, hasQuery, listing.hasUnread,
+            listing.reading != .top
+        {
+            deeper = .offered
+        } else {
+            deeper = .none
+            isDeeperSelected = false
+        }
     }
 
     /// Rebuild whichever of the two answers is on screen.
@@ -823,15 +894,60 @@ public final class FilePickerPresenter: ObservableObject {
     /// Every caller that used to say `refreshRows` unconditionally was making
     /// the same mistake twice over: it left the other tab holding a stale
     /// answer, and because refreshing cancels the running scan, it *killed* the
-    /// other tab's in-flight one. A filter typed in Browse while the walk was
-    /// still going never came back, because the walk finishing refreshed a list
-    /// nobody was looking at.
-    private func refreshApplicableRows() {
-        if mode == .browse { refreshTree() } else { refreshRows() }
+    /// other tab's in-flight one. A filter typed in Browse while the folder was
+    /// still being read never came back, because the read finishing refreshed a
+    /// list nobody was looking at.
+    private func refreshApplicableRows(afterReading: Bool = false) {
+        // A running match finishes first: cancelling it for every batch of
+        // files could leave the rows still until the read ended.
+        if afterReading, filterTask != nil {
+            filesArrivedSinceMatch = true
+            return
+        }
+        if mode == .browse {
+            refreshTree(afterReading: afterReading)
+        } else {
+            refreshRows()
+        }
+    }
+
+    /// Rank the files off the main actor and hand the result to `land`, then
+    /// match once more if files arrived meanwhile.
+    private func startMatch(
+        _ slices: [FileMatcher.Slice], query: String, root: String,
+        land: @escaping @MainActor ([FilePickerItem]) -> Void
+    ) {
+        // A fresh flag each time, so a cancelled pass that finishes late
+        // cannot land its rows on a query typed past it.
+        let cancellation = FileMatcher.Cancellation()
+        filterCancellation = cancellation
+        filterTask = Task {
+            await willMatch()
+            let matched = await Task.detached(priority: .userInitiated) {
+                FilePickerRanking.matches(
+                    slices, query: query, relativeTo: root,
+                    cancellation: cancellation
+                )
+            }.value
+            guard !Task.isCancelled, !cancellation.isCancelled else { return }
+            filterTask = nil
+            land(matched)
+            if filesArrivedSinceMatch {
+                refreshApplicableRows(afterReading: true)
+            }
+        }
+    }
+
+    /// Stop the running match, which also lets go of the list, and owe no more.
+    private func cancelMatch() {
+        filterTask?.cancel()
+        filterTask = nil
+        filterCancellation.cancel()
+        filesArrivedSinceMatch = false
     }
 
     private func refreshRows() {
-        filterTask?.cancel()
+        cancelMatch()
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -844,43 +960,19 @@ public final class FilePickerPresenter: ObservableObject {
             return
         }
 
-        guard let root,
-            case let slices = FileIndexSnapshot.shared.slices(
-                forCanonicalRoot: FilePaths.canonical(root)
-            ),
-            !slices.isEmpty
+        guard let root, case let slices = listing?.slices ?? [], !slices.isEmpty
         else {
             // Cleared rather than left. This is reached only with a real query
             // typed, so whatever is showing answers the *previous* one — and
             // presenting it under the new query says those are its results.
             // Nothing, with "Reading the folder…" underneath, is true.
-            rows = []
-            resetSelection()
+            place([])
             return
         }
 
-        // The flag is *swapped*, not merely set: the outgoing scan is poisoned
-        // and the incoming one gets a fresh flag, so a pass that finishes late
-        // cannot land its rows on a query typed past it.
-        let browseRoot = FilePaths.canonical(root)
-        filterCancellation.cancel()
-        let cancellation = FileMatcher.Cancellation()
-        filterCancellation = cancellation
-
-        // Off the main actor, and genuinely cancellable — cancelling the task
-        // alone stopped the await and left the scan running, which is how one
-        // walk became sixty-three concurrent ranking passes.
-        filterTask = Task {
-            let matched = await Task.detached(priority: .userInitiated) {
-                FilePickerRanking.matches(
-                    slices, query: trimmed, relativeTo: browseRoot,
-                    cancellation: cancellation
-                )
-            }.value
-            guard !Task.isCancelled, !cancellation.isCancelled else { return }
-            rows = matched
-            resetSelection()
-        }
+        startMatch(
+            slices, query: trimmed, root: FilePaths.canonical(root)
+        ) { self.place($0) }
     }
 
 }

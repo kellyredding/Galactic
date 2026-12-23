@@ -104,6 +104,10 @@ public struct FilePickerView: View {
             field
             Divider()
             body(for: presenter.mode)
+            if presenter.deeper != .none {
+                Divider()
+                deeperRow
+            }
         }
         .frame(width: Metrics.width)
         // Sized by its content, in both directions. The height this replaced —
@@ -129,6 +133,8 @@ public struct FilePickerView: View {
         /// measurement — a list that has to be laid out before it can be sized
         /// is a list that resizes after it is drawn.
         static let rowHeight: CGFloat = 26
+        /// Fixed, so the panel doesn't shift as the status text comes and goes.
+        static let headerHeight: CGFloat = 30
         /// The fewest rows the list is ever given, so a narrow window still
         /// shows something to choose from rather than a sliver.
         static let minimumRows = 4
@@ -178,35 +184,56 @@ public struct FilePickerView: View {
             .foregroundStyle(.tertiary)
 
             Spacer()
-            if presenter.isIndexing {
-                // The count, not just the verb. A walk of a large tree runs for
-                // tens of seconds, and a reader watching a number climb knows it
-                // is working and roughly how far in it is — where a bare
-                // "indexing…" is indistinguishable from a hang.
-                Text(
-                    presenter.indexedCount > 0
-                        ? "indexing… \(presenter.indexedCount.formatted())"
-                        : "indexing…"
+            // Nothing during a deeper search: the count is in the Stop row.
+            if presenter.deeper != .running,
+                let status = FileListingText.header(
+                    isReading: presenter.isReading, count: presenter.readCount,
+                    levelsRead: presenter.levelsRead
                 )
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-            } else if presenter.corpusWasTruncated {
-                // The number rather than "partial index", which said that
-                // something was incomplete without saying how much or what to do
-                // about it. A count is actionable: it is the ceiling the walk hit,
-                // so the answers are a narrower root or a wider skip list.
-                Text("first \(presenter.indexedCount.formatted()) files")
+            {
+                Text(status)
                     .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .help(
-                        "This folder holds more files than the picker indexes, "
-                            + "so some are not searched. Browse a narrower "
-                            + "folder to see all of it."
-                    )
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .frame(height: Metrics.headerHeight)
+    }
+
+    /// "Search deeper", or "Stop". Under the list rather than in it, so it is
+    /// always in view.
+    private var deeperRow: some View {
+        HStack(spacing: 8) {
+            Image(
+                systemName: presenter.deeper == .running
+                    ? "stop.circle" : "arrow.down.to.line"
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(presenter.isDeeperSelected ? .primary : .secondary)
+            .frame(width: 14)
+            Text(
+                presenter.deeper == .running
+                    ? FileListingText.stop(read: presenter.readCount)
+                    : FileListingText.searchDeeper(
+                        in: presenter.root?.path ?? ""
+                    )
+            )
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            Spacer(minLength: 8)
+            Text("⌥↩")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Metrics.rowHeight)
+        .background(
+            presenter.isDeeperSelected
+                ? Color.accentColor.opacity(0.18) : Color.clear
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { presenter.searchDeeper() }
     }
 
 
@@ -273,6 +300,11 @@ public struct FilePickerView: View {
             // host already stands its own pair down for a modal — see
             // `GalacticModals`.
             .onKeyPress(keys: ["h", "l", "\r"]) { press in
+                // ⌥↩ runs the last row from anywhere in the list.
+                if press.key == "\r", press.modifiers.contains(.option) {
+                    presenter.searchDeeper()
+                    return .handled
+                }
                 guard press.modifiers.contains(.command) else { return .ignored }
                 switch press.key {
                 case "h": presenter.selectMode(.search)
@@ -296,10 +328,16 @@ public struct FilePickerView: View {
     @ViewBuilder
     private func body(for mode: FilePickerMode) -> some View {
         if mode == .browse {
-            FileTreeView(presenter: presenter, available: available)
+            FileTreeView(presenter: presenter, available: listRoom)
         } else {
             results
         }
+    }
+
+    /// What a list may use: the last row and its divider come out first.
+    private var listRoom: CGFloat {
+        presenter.deeper == .none
+            ? available : available - Metrics.rowHeight - 1
     }
 
     @ViewBuilder
@@ -316,6 +354,7 @@ public struct FilePickerView: View {
                             FilePickerRow(
                                 item: row,
                                 isSelected: index == presenter.selectedIndex
+                                    && !presenter.isDeeperSelected
                             )
                             .id(row.id)
                             .reportingTopRow(id: row.id, in: Self.space)
@@ -373,7 +412,7 @@ public struct FilePickerView: View {
     /// As tall as the rows it has, up to the room there is. Arithmetic rather
     /// than a measurement, which is what `rowHeight` is fixed for.
     private var listHeight: CGFloat {
-        Metrics.listHeight(rows: presenter.rows.count, available: available)
+        Metrics.listHeight(rows: presenter.rows.count, available: listRoom)
     }
 
     /// Says which of the several nothings this is — see `FilePickerEmptyState`,
@@ -382,7 +421,9 @@ public struct FilePickerView: View {
         Text(
             FilePickerEmptyState.message(
                 hasRoot: presenter.root != nil,
-                isIndexing: presenter.isIndexing,
+                isReading: presenter.isReading,
+                isSearchingDeeper: presenter.deeper == .running,
+                levelsRead: presenter.levelsRead,
                 isRootChange: FileRootInput.isRootChange(
                     presenter.query, route: presenter.root?.path
                 ),

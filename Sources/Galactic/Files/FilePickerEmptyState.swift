@@ -2,24 +2,28 @@ import Foundation
 
 /// What the picker says when it has no rows to show.
 ///
-/// Five different nothings, and a reader acts on each differently — so the
+/// Several different nothings, and a reader acts on each differently — so the
 /// message is a decision rather than a fallback, and the *order* the cases are
 /// tried in is part of that decision. Extracted from the view and pinned by
 /// tests for the same reason `FileConfirmations` is: wording is what drifts, and
-/// a five-branch precedence is exactly the shape that goes wrong silently. A
+/// a precedence this long is exactly the shape that goes wrong silently. A
 /// wrong empty state does not fail; it just tells a reader something untrue
 /// about why they are looking at nothing.
 enum FilePickerEmptyState {
 
     /// - Parameters:
     ///   - hasRoot: whether there is a tree to search at all.
-    ///   - isIndexing: whether the walk is still running.
+    ///   - isReading: whether the folder is still being read.
+    ///   - isSearchingDeeper: whether the rest of it is being read.
+    ///   - levelsRead: the levels finished, when the read stopped short.
     ///   - isRootChange: whether what has been typed is a path rather than a
     ///     query — the picker's other mode.
     ///   - query: what has been typed.
     static func message(
         hasRoot: Bool,
-        isIndexing: Bool,
+        isReading: Bool,
+        isSearchingDeeper: Bool,
+        levelsRead: Int?,
         isRootChange: Bool,
         query: String
     ) -> String {
@@ -27,10 +31,10 @@ enum FilePickerEmptyState {
         // reader told to type would be typing into a search of nowhere.
         guard hasRoot else { return "No folder to browse" }
 
-        // Before the root-change hint, because a walk in progress is the reason
+        // Before the root-change hint, because a read in progress is the reason
         // there are no rows yet and saying so is more useful than instructions
         // for something they can do a moment later anyway.
-        if isIndexing { return "Reading the folder…" }
+        if isReading { return "Reading the folder…" }
 
         // The other mode. It used to carry instructions — "Return to browse
         // here, Tab to complete" — because there was nothing else to show: the
@@ -42,6 +46,13 @@ enum FilePickerEmptyState {
 
         if query.isEmpty { return emptyQuery }
 
+        if isSearchingDeeper { return "No match yet" }
+        if let levelsRead {
+            return levelsRead == 1
+                ? "No match in the top level"
+                : "No match in the top \(levelsRead) levels"
+        }
+
         return "No file matches"
     }
 
@@ -50,7 +61,7 @@ enum FilePickerEmptyState {
     /// It replaced "Nothing open or closed yet — type to search", which described
     /// the two lists that feed this space — closed tabs, then recent files — to a
     /// reader who has no reason to know either exists. Worse, it read as *there
-    /// are no files*, when a tree of them had just been indexed and was one
+    /// are no files*, when a tree of them had just been read and was one
     /// keystroke away.
     ///
     /// So: the action first, because that is what the reader needs, and then what

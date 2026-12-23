@@ -85,8 +85,8 @@ final class FilesSurfaceFollowAgentTests: XCTestCase {
         return url
     }
 
-    /// The picker up, without walking a corpus to get there. A nil root is what
-    /// makes `buildIndex` return before it starts a walk.
+    /// The picker up, without reading a folder to get there. A nil root is what
+    /// makes `startListing` return before it starts a read.
     private func presentPicker() {
         FilePickerPresenter.shared.rootProvider = { nil }
         FilePickerPresenter.shared.present()

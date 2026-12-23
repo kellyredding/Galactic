@@ -4,20 +4,24 @@ import XCTest
 
 /// Which nothing the picker is showing, and in which order it decides.
 ///
-/// The precedence is the part worth pinning: five branches, each true in
+/// The precedence is the part worth pinning: several branches, each true in
 /// overlapping conditions, and a wrong one does not fail — it tells a reader
 /// something untrue about why they are looking at an empty list.
 final class FilePickerEmptyStateTests: XCTestCase {
 
     private func message(
         hasRoot: Bool = true,
-        isIndexing: Bool = false,
+        isReading: Bool = false,
+        isSearchingDeeper: Bool = false,
+        levelsRead: Int? = nil,
         isRootChange: Bool = false,
         query: String = ""
     ) -> String {
         FilePickerEmptyState.message(
             hasRoot: hasRoot,
-            isIndexing: isIndexing,
+            isReading: isReading,
+            isSearchingDeeper: isSearchingDeeper,
+            levelsRead: levelsRead,
             isRootChange: isRootChange,
             query: query
         )
@@ -28,22 +32,23 @@ final class FilePickerEmptyStateTests: XCTestCase {
     func testNoRootBeatsEverythingElse() {
         XCTAssertEqual(
             message(
-                hasRoot: false, isIndexing: true, isRootChange: true,
+                hasRoot: false, isReading: true, isRootChange: true,
                 query: "user"
             ),
             "No folder to browse"
         )
     }
 
-    /// A walk in progress is *why* there are no rows, which is more use than
+    /// A read in progress is *why* there are no rows, which is more use than
     /// instructions for something possible a moment later anyway.
-    func testIndexingBeatsTheRootChangeHintAndTheQuery() {
+    func testReadingBeatsTheRootChangeHintAndTheQuery() {
         XCTAssertEqual(
-            message(isIndexing: true, isRootChange: true, query: "~/pro"),
+            message(isReading: true, isRootChange: true, query: "~/pro"),
             "Reading the folder…"
         )
         XCTAssertEqual(
-            message(isIndexing: true, query: "user"), "Reading the folder…"
+            message(isReading: true, levelsRead: 5, query: "user"),
+            "Reading the folder…"
         )
     }
 
@@ -93,5 +98,30 @@ final class FilePickerEmptyStateTests: XCTestCase {
 
     func testATypedQueryWithNoMatchesSaysSo() {
         XCTAssertEqual(message(query: "zzz"), "No file matches")
+    }
+
+    func testAReadStoppedShortSaysHowFarItLooked() {
+        XCTAssertEqual(
+            message(levelsRead: 5, query: "zzz"),
+            "No match in the top 5 levels"
+        )
+        XCTAssertEqual(
+            message(levelsRead: 1, query: "zzz"), "No match in the top level"
+        )
+    }
+
+    /// The levels read stop being the answer once the rest is being read.
+    func testSearchingDeeperBeatsTheLevelsRead() {
+        XCTAssertEqual(
+            message(isSearchingDeeper: true, levelsRead: 5, query: "zzz"),
+            "No match yet"
+        )
+    }
+
+    func testAnEmptyQueryBeatsBothMessagesAboutDepth() {
+        XCTAssertEqual(
+            message(isSearchingDeeper: true, levelsRead: 5),
+            FilePickerEmptyState.emptyQuery
+        )
     }
 }

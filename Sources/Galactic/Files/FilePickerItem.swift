@@ -10,7 +10,7 @@ public struct FilePickerItem: Identifiable, Equatable {
         case closed
         /// Opened earlier in the session and still open, or opened and left.
         case recent
-        /// Matched from the index against a query.
+        /// Matched from the files read, against a query.
         case matched
         /// A directory offered while a path is being typed.
         ///
