@@ -56,17 +56,21 @@ public enum FileSearchResultsRenderer {
     static func header(run: FileSearchRun) -> String {
         var lines: [String] = []
 
-        if !run.wasRootIndexed {
+        let mode = run.query.isCaseSensitive
+            ? "case sensitive" : "case insensitive"
+        let sought = "\"\(HTMLEscape.text(run.query.text))\" (\(mode))"
+        if run.coversWholeFolder {
             lines.append(
-                "This folder is not indexed yet, so nothing was searched."
+                "Searching \(run.filesConsidered.formatted()) files for \(sought)"
             )
         } else {
-            let files = run.filesConsidered.formatted()
-            let mode = run.query.isCaseSensitive
-                ? "case sensitive" : "case insensitive"
+            let root = (run.root as NSString).abbreviatingWithTildeInPath
             lines.append(
-                "Searching \(files) files for "
-                    + "\"\(HTMLEscape.text(run.query.text))\" (\(mode))"
+                "Searched \(run.filesScanned.formatted()) files near the top of "
+                    + "\(HTMLEscape.text(root)) for \(sought)"
+            )
+            lines.append(
+                "Deeper folders were not searched. Press ⇧⌘F, then Search deeper."
             )
         }
 
@@ -88,13 +92,13 @@ public enum FileSearchResultsRenderer {
 
         // Said here rather than left to the settings tab. A reader whose `log/`
         // has no matches would otherwise conclude the string is not there.
-        if run.wasRootIndexed, !run.skippedNames.isEmpty {
+        if !run.skippedNames.isEmpty {
             let names = run.skippedNames.map { HTMLEscape.text($0) }
                 .joined(separator: ", ")
             lines.append("Not searched: \(names)")
         }
 
-        if run.wasRootIndexed, run.files.isEmpty, run.truncation == nil {
+        if run.files.isEmpty, run.truncation == nil {
             lines.append("No matches.")
         }
 

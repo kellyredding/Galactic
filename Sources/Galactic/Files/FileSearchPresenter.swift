@@ -41,9 +41,9 @@ public final class FileSearchPresenter: ObservableObject {
     ///
     /// Asked rather than stored, because it is the host's setting: it decides
     /// how much of a file a reader is shown, which two applications may
-    /// legitimately answer differently. Contrast the index's skip list, which
-    /// had to stop being per-application because two hosts describing one
-    /// corpus differently is a contradiction rather than a preference.
+    /// legitimately answer differently. Contrast the skipped folders, which
+    /// every host reads from one file, because two hosts searching one folder
+    /// differently is a contradiction rather than a preference.
     public var contextLinesProvider: () -> Int = { 2 }
 
     /// A finished run, for the host to write and open.
@@ -59,6 +59,7 @@ public final class FileSearchPresenter: ObservableObject {
     @Published public private(set) var isCaseSensitive = false
     @Published public private(set) var isPresented = false
     @Published public private(set) var isSearching = false
+    @Published public private(set) var progress: FileSearchEngine.Progress?
 
     /// The last run this owner saw, for the panel to summarise. Not the results
     /// themselves — those are a tab.
@@ -67,6 +68,12 @@ public final class FileSearchPresenter: ObservableObject {
     private(set) var root: URL?
     let focus = ModalFocusCapture()
     private let engine = FileSearchEngine()
+
+    /// Replaced by tests, to cut a read short.
+    var makeListing: (URL) -> FileListing {
+        get { engine.makeListing }
+        set { engine.makeListing = newValue }
+    }
 
     /// The root field, shared with the picker so the two panels cannot come to
     /// disagree about what Tab does in one.
@@ -144,14 +151,6 @@ public final class FileSearchPresenter: ObservableObject {
         focus.adopt(from: FilePickerPresenter.shared.focus)
         focus.adopt(from: FileSetSwitcherPresenter.shared.focus)
         isPresented = true
-
-        // The corpus has to have been asked for before it answers: `slices`
-        // alone returns nothing for a root nobody has mapped, even one wholly
-        // inside an indexed tree. Measured — a project subtree of an indexed
-        // home returned zero files until its own `index` call resolved the
-        // covering shards, which read as "no matches" rather than as "not
-        // indexed yet".
-        mapIndex()
     }
 
     public func dismiss() {
@@ -159,6 +158,7 @@ public final class FileSearchPresenter: ObservableObject {
         isPresented = false
         engine.cancel()
         isSearching = false
+        progress = nil
         focus.disarm()
     }
 
@@ -205,14 +205,6 @@ public final class FileSearchPresenter: ObservableObject {
         // The last run does not survive: it describes a root that is no longer
         // the one being asked about.
         lastRun = nil
-        // Asked for, because `slices` answers nothing for a root nobody has
-        // mapped — even one wholly inside an indexed tree.
-        mapIndex()
-    }
-
-    private func mapIndex() {
-        guard let root else { return }
-        Task { await FileCorpusStore.shared.index(root: root) }
     }
 
     // MARK: - Searching
@@ -221,27 +213,44 @@ public final class FileSearchPresenter: ObservableObject {
         isCaseSensitive.toggle()
     }
 
-    /// Run the search. Return, and nothing else.
+    /// The last search stopped short, and the question hasn't changed.
+    public var canSearchDeeper: Bool {
+        guard let lastRun, !lastRun.coversWholeFolder, !isSearching else { return false }
+        // A run that landed after the folder was changed is about the old one.
+        return lastRun.root == root.map { FilePaths.canonical($0) }
+            && lastRun.query.text == query.trimmingCharacters(in: .whitespacesAndNewlines)
+            && lastRun.query.isCaseSensitive == isCaseSensitive
+    }
+
+    public func searchDeeper() {
+        if canSearchDeeper { commit(deeper: true) }
+    }
+
+    /// Run the search. Return, or "Search deeper", and nothing else.
     ///
     /// Nothing runs while typing: reading every byte of every file under a root
     /// is orders of magnitude dearer than the picker's in-memory path match, so
     /// a debounced live search would cancel and restart full scans for as long
     /// as a reader kept typing.
-    public func commit() {
+    public func commit(deeper: Bool = false) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let root else { return }
 
         isSearching = true
+        progress = nil
         engine.search(
             query: FileSearchQuery(
                 text: text,
                 isCaseSensitive: isCaseSensitive,
                 contextLines: contextLinesProvider()
             ),
-            root: root
+            root: root,
+            deeper: deeper,
+            onProgress: { [weak self] in self?.progress = $0 }
         ) { [weak self] run in
             guard let self else { return }
             self.isSearching = false
+            self.progress = nil
             self.lastRun = run
             // Dismissed before handing over, like the picker's open, so a host
             // acting synchronously need not think about ordering.

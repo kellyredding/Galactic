@@ -28,20 +28,21 @@ final class FileSearchResultsRendererTests: XCTestCase {
         matches: Int = 0,
         truncation: FileSearchRun.Truncation? = nil,
         skipped: [String] = [],
-        indexed: Bool = true
+        whole: Bool = true,
+        root: String = "/root"
     ) -> FileSearchRun {
         FileSearchRun(
             query: FileSearchQuery(
                 text: query, isCaseSensitive: caseSensitive, contextLines: 2
             ),
-            root: "/root",
+            root: root,
             files: files,
             filesConsidered: considered,
             filesScanned: scanned,
             matchCount: matches,
             truncation: truncation,
             skippedNames: skipped,
-            wasRootIndexed: indexed
+            coversWholeFolder: whole
         )
     }
 
@@ -113,13 +114,34 @@ final class FileSearchResultsRendererTests: XCTestCase {
         XCTAssertFalse(out.contains("No matches."))
     }
 
-    /// "Not indexed" and "no matches" are different claims and the wrong one is
-    /// a lie about the reader's project.
-    func testAnUnindexedRootSaysSoInsteadOfClaimingNoMatches() {
-        let out = html(run(indexed: false))
-        XCTAssertTrue(out.contains("not indexed yet"))
-        XCTAssertFalse(out.contains("No matches."))
+    /// "No matches" over part of a folder is a different claim from "no
+    /// matches", and the wrong one is a lie about the reader's project.
+    func testARunCutShortSaysWhatItCovered() {
+        let out = html(
+            run(
+                considered: 1_200_000, scanned: 90_000, whole: false,
+                root: NSHomeDirectory() + "/projects"
+            )
+        )
+        XCTAssertTrue(
+            out.contains(
+                "Searched 90,000 files near the top of ~/projects for "
+                    + "\"needle\" (case insensitive)"
+            )
+        )
+        XCTAssertTrue(
+            out.contains(
+                "Deeper folders were not searched. "
+                    + "Press ⇧⌘F, then Search deeper."
+            )
+        )
         XCTAssertFalse(out.contains("Searching"))
+    }
+
+    func testAWholeRunDoesNotSayItStoppedShort() {
+        let out = html(run())
+        XCTAssertFalse(out.contains("near the top"))
+        XCTAssertFalse(out.contains("Search deeper"))
     }
 
     func testTheQueryIsEscapedInTheHeader() {

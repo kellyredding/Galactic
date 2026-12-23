@@ -16,14 +16,21 @@ public enum FileSearchPlainText {
     public static func render(run: FileSearchRun) -> String {
         var out: [String] = []
 
-        if !run.wasRootIndexed {
-            out.append("This folder is not indexed yet, so nothing was searched.")
-        } else {
-            let mode = run.query.isCaseSensitive
-                ? "case sensitive" : "case insensitive"
+        let mode = run.query.isCaseSensitive
+            ? "case sensitive" : "case insensitive"
+        let sought = "\"\(run.query.text)\" (\(mode))"
+        if run.coversWholeFolder {
             out.append(
-                "Searching \(run.filesConsidered.formatted()) files for "
-                    + "\"\(run.query.text)\" (\(mode))"
+                "Searching \(run.filesConsidered.formatted()) files for \(sought)"
+            )
+        } else {
+            let root = (run.root as NSString).abbreviatingWithTildeInPath
+            out.append(
+                "Searched \(run.filesScanned.formatted()) files near the top of "
+                    + "\(root) for \(sought)"
+            )
+            out.append(
+                "Deeper folders were not searched. Press ⇧⌘F, then Search deeper."
             )
         }
 
@@ -43,11 +50,11 @@ public enum FileSearchPlainText {
             break
         }
 
-        if run.wasRootIndexed, !run.skippedNames.isEmpty {
+        if !run.skippedNames.isEmpty {
             out.append("Not searched: \(run.skippedNames.joined(separator: ", "))")
         }
 
-        if run.wasRootIndexed, run.files.isEmpty, run.truncation == nil {
+        if run.files.isEmpty, run.truncation == nil {
             out.append("No matches.")
         }
 

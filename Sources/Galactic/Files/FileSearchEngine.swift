@@ -4,26 +4,22 @@ import Foundation
 ///
 /// ### Where the files come from
 ///
-/// The **index**, not a fresh walk and not `.gitignore`. The picker's file list
-/// comes from the index, so a searcher answering from anywhere else would find
-/// files the picker cannot show and miss files it can — one root giving two
-/// answers, which is the contradiction the skip list was moved into the index
-/// to avoid. Enumeration is close to free as a result: a subtree of an indexed
-/// root costs nothing to range, and a full pass over a 314,108-entry corpus
-/// measures 57.7 ms.
+/// The list comes from the same reading as the picker's, a `FileListing` made
+/// for this run and dropped with it, and not from `.gitignore`. Two sources
+/// would let one root give two answers. The reading passes over the skipped
+/// folders and cloud-only files, and the run carries `skippedNames` so a header
+/// can say so rather than leaving a reader to infer that their `log/` folder
+/// has no matches.
 ///
-/// The consequence is that whatever the index does not hold is not searched —
-/// `log`, `tmp`, `dist`, `build`, `coverage`, `node_modules` and the rest of
-/// the skip list, iCloud-evicted files, anything past the depth cap. The run
-/// carries `skippedNames` so a header can say so rather than leaving a reader
-/// to infer that their `log/` directory has no matches.
+/// A folder too wide to list in time is searched near its top only, and the run
+/// says so. A deeper search lists and reads all of it.
 ///
 /// ### The shape of the work
 ///
-/// Snapshot on the main actor, scan off it. That split, the swapped
-/// cancellation flag, and the bounded worker count are copied from the picker's
-/// matcher rather than reinvented: four measured main-actor stalls in this
-/// subsystem were fixed into that shape.
+/// List, then scan, both off the main actor. The swapped cancellation flag and
+/// the bounded worker count are copied from the picker's matcher rather than
+/// reinvented: four measured main-actor stalls in this subsystem were fixed
+/// into that shape.
 @MainActor
 public final class FileSearchEngine {
 
@@ -33,73 +29,130 @@ public final class FileSearchEngine {
     /// singleton every other test shares. Hosts use `shared`.
     init() {}
 
+    /// Replaced by tests, to cut a read short.
+    var makeListing: (URL) -> FileListing = { FileListing(root: $0) }
+
     /// What bounds a run.
     ///
-    /// Three caps rather than one. A single total would let one pathological
-    /// file — a minified bundle, a lockfile, a vendored blob — spend the whole
-    /// budget and push every other file out of the results, which looks like
-    /// "no other matches" rather than like a cap.
+    /// Three caps on what is found rather than one. A single total would let
+    /// one pathological file — a minified bundle, a lockfile, a vendored blob —
+    /// spend the whole budget and push every other file out of the results,
+    /// which looks like "no other matches" rather than like a cap.
     public struct Limits: Equatable, Sendable {
         public var totalMatches: Int
         public var matchesPerFile: Int
         public var bytesPerFile: Int
+        /// How long files are read for when the folder was cut short.
+        public var secondsReading: TimeInterval
 
         public init(
             totalMatches: Int = 2_000,
             matchesPerFile: Int = 50,
-            bytesPerFile: Int = 2_000_000
+            bytesPerFile: Int = 2_000_000,
+            secondsReading: TimeInterval = 5
         ) {
             self.totalMatches = totalMatches
             self.matchesPerFile = matchesPerFile
             self.bytesPerFile = bytesPerFile
+            self.secondsReading = secondsReading
         }
 
         public static let `default` = Limits()
+    }
+
+    /// How far a run has got: the folder being listed, then its files read.
+    public enum Progress: Equatable {
+        case listing(Int)
+        case reading(Int, of: Int)
     }
 
     /// Whether a run is in flight. Read by a presenter, which owns the
     /// published copy — the engine has no view and nothing observes it.
     public private(set) var isSearching = false
 
+    private var listing: FileListing?
     private var task: Task<Void, Never>?
     private var cancellation = FileMatcher.Cancellation()
+    private var onProgress: (Progress) -> Void = { _ in }
 
-    /// Run a search, cancelling whatever was already running.
+    /// Run a search, cancelling whatever was already running. `deeper` lists
+    /// the whole folder, however long that takes.
     public func search(
         query: FileSearchQuery,
         root: URL,
+        deeper: Bool = false,
         limits: Limits = .default,
+        onProgress: @escaping (Progress) -> Void = { _ in },
         onFinished: @escaping (FileSearchRun) -> Void
     ) {
-        let canonical = FilePaths.canonical(root)
-        // Both cheap, both main-actor, and both snapshots: a published
-        // generation is immutable, so the scan cannot see the store change
-        // under it. Read from the snapshot rather than the store precisely to
-        // keep that true — awaiting the store here would put a suspension
-        // point between choosing the root and reading it.
-        let slices = FileIndexSnapshot.shared.slices(forCanonicalRoot: canonical)
-        let skipped = FileIndexSnapshot.shared
-            .skipList(forCanonicalRoot: canonical)
+        cancel()
 
         // Swapped rather than set. Cancelling the task alone stops the *await*
         // and not the loop, which is how one walk once became sixty-three
         // overlapping passes; poisoning the old flag and installing a fresh one
         // means a late run cannot land on a newer query either.
-        cancellation.cancel()
         let cancellation = FileMatcher.Cancellation()
         self.cancellation = cancellation
-
-        task?.cancel()
+        self.onProgress = onProgress
         isSearching = true
+
+        let listing = makeListing(root)
+        self.listing = listing
+        listing.onChange = { [weak self, weak listing] in
+            guard let self, let listing, self.listing === listing else { return }
+            guard listing.reading == .none else {
+                self.onProgress(.listing(listing.entryCount))
+                return
+            }
+            self.listing = nil
+            self.searchFiles(
+                of: listing, query: query, limits: limits,
+                cancellation: cancellation, onFinished: onFinished
+            )
+        }
+        if deeper { listing.readEverything() } else { listing.readTop() }
+    }
+
+    public func cancel() {
+        cancellation.cancel()
+        listing?.stop()
+        listing = nil
+        task?.cancel()
+        task = nil
+        isSearching = false
+    }
+
+    private func searchFiles(
+        of listing: FileListing,
+        query: FileSearchQuery,
+        limits: Limits,
+        cancellation: FileMatcher.Cancellation,
+        onFinished: @escaping (FileSearchRun) -> Void
+    ) {
+        let slices = listing.slices
+        let root = listing.root
+        let skipped = listing.skipped
+        let isWhole = !listing.hasUnread
+        let report: @Sendable (Int, Int) -> Void = { [weak self] read, total in
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard !cancellation.isCancelled else { return }
+                    self?.onProgress(.reading(read, of: total))
+                }
+            }
+        }
+
         task = Task { [weak self] in
             let run = await Task.detached(priority: .userInitiated) {
                 Self.run(
                     query: query,
                     slices: slices,
-                    root: canonical,
+                    root: root,
                     skipped: skipped,
+                    isWhole: isWhole,
                     limits: limits,
-                    cancellation: cancellation
+                    cancellation: cancellation,
+                    onBatch: report
                 )
             }.value
 
@@ -109,52 +162,50 @@ public final class FileSearchEngine {
         }
     }
 
-    public func cancel() {
-        cancellation.cancel()
-        task?.cancel()
-        task = nil
-        isSearching = false
-    }
-
     // MARK: - Off the main actor
 
+    /// `isWhole` is false when the listing left folders unread. `onBatch` is
+    /// told how many of the listed files have been gone through.
     nonisolated static func run(
         query: FileSearchQuery,
         slices: [FileMatcher.Slice],
         root: String,
         skipped: Set<String>,
+        isWhole: Bool,
         limits: Limits,
-        cancellation: FileMatcher.Cancellation
+        cancellation: FileMatcher.Cancellation,
+        onBatch: (_ read: Int, _ total: Int) -> Void = { _, _ in }
     ) -> FileSearchRun {
         let needle = Array(query.text.utf8)
-        func nothing(indexed: Bool = true) -> FileSearchRun {
+        func nothing() -> FileSearchRun {
             FileSearchRun(
                 query: query, root: root, files: [], filesConsidered: 0,
                 filesScanned: 0, matchCount: 0, truncation: nil,
-                skippedNames: skipped.sorted(), wasRootIndexed: indexed
+                skippedNames: skipped.sorted(), coversWholeFolder: isWhole
             )
         }
         guard !needle.isEmpty else { return nothing() }
-        // Not the same answer as "nothing matched", and saying so is the whole
-        // reason this is a separate flag: a root the index has never walked
-        // returns no files for a reason that has nothing to do with the query.
-        guard !slices.isEmpty else { return nothing(indexed: false) }
 
-        let paths = collectPaths(slices: slices, cancellation: cancellation)
+        let paths = ordered(
+            collectPaths(slices: slices, cancellation: cancellation),
+            nearestFirst: !isWhole
+        )
         guard !cancellation.isCancelled else { return nothing() }
 
-        // Batched, in path order, stopping as soon as the cap is reached.
+        // Batched, in order, stopping as soon as the cap is reached.
         //
         // Scanning everything and capping afterwards read all 54,200 files of a
         // project to report the first 2,000 matches of 2,003 — the cap bounded
         // the *output* and not the work. Batching bounds both.
         //
         // Order is what makes early termination honest: a batch is a
-        // contiguous run of the sorted paths, so a truncated result is always a
-        // prefix of file order and never a race between workers. Letting
+        // contiguous run of the ordered paths, so a truncated result is always
+        // a prefix of that order and never a race between workers. Letting
         // workers stop on a shared counter would have been faster still and
         // would have made the result depend on which thread got there first.
+        // The time limit is looked at between batches for the same reason.
         let batchSize = max(512, 256 * ProcessInfo.processInfo.activeProcessorCount)
+        let deadline = DispatchTime.now() + limits.secondsReading
         var files: [FileSearchFileResult] = []
         var matchCount = 0
         var scanned = 0
@@ -164,12 +215,14 @@ public final class FileSearchEngine {
 
         while offset < paths.count {
             if cancellation.isCancelled { return nothing() }
+            if !isWhole, offset > 0, DispatchTime.now() >= deadline { break }
             let end = min(offset + batchSize, paths.count)
             let outcomes = scan(
                 paths: Array(paths[offset..<end]), root: root, query: query,
                 needle: needle, limits: limits, cancellation: cancellation
             )
             scanned += outcomes.scanned
+            onBatch(end, paths.count)
 
             for result in outcomes.results {
                 if matchCount >= limits.totalMatches {
@@ -187,24 +240,39 @@ public final class FileSearchEngine {
         if truncation == nil, hitFileCap {
             truncation = .fileCap(limits.matchesPerFile)
         }
+        // Read nearest first, shown in file order.
+        if !isWhole { files.sort { $0.path < $1.path } }
 
         return FileSearchRun(
             query: query,
             root: root,
             files: files,
-            // What the index offered, whether or not the run reached it. A
-            // capped run says so through `truncation`; overstating the
-            // denominator here would be the second lie.
+            // Every file listed, whether or not the run reached it. A capped
+            // run says so through `truncation`; overstating the denominator
+            // here would be the second lie.
             filesConsidered: paths.count,
             filesScanned: scanned,
             matchCount: matchCount,
             truncation: truncation,
             skippedNames: skipped.sorted(),
-            wasRootIndexed: true
+            coversWholeFolder: isWhole
         )
     }
 
-    /// Every file path under the root, once, in file order.
+    /// By path, or nearest first when the folder was cut short, so what is
+    /// read before time runs out is what lies nearest the top.
+    nonisolated static func ordered(_ paths: [String], nearestFirst: Bool) -> [String] {
+        guard nearestFirst else { return paths.sorted() }
+        let slash = UInt8(ascii: "/")
+        return paths
+            .map { (path: String) -> (depth: Int, path: String) in
+                (path.utf8.reduce(0) { $1 == slash ? $0 + 1 : $0 }, path)
+            }
+            .sorted { ($0.depth, $0.path) < ($1.depth, $1.path) }
+            .map(\.path)
+    }
+
+    /// Every file path under the root, once, as the slices hold them.
     ///
     /// One sequential `forEachEntry` pass per slice. **Not** `relativePath(at:)`
     /// per index: that seeks to the entry's restart point and replays up to 64
@@ -232,9 +300,7 @@ public final class FileSearchEngine {
                 return true
             }
         }
-        // File order is the only ordering this feature has, and it is the one
-        // Sublime uses. Sorted once here, off the main actor.
-        return paths.sorted()
+        return paths
     }
 
     private nonisolated static func scan(
@@ -323,7 +389,7 @@ public final class FileSearchEngine {
     /// The three outcomes are named rather than collapsed into an optional,
     /// because the middle one carries information: a file read and found empty
     /// is what lets the header say how many files were actually looked at
-    /// rather than how many the index offered.
+    /// rather than how many were listed.
     private nonisolated static func searchOne(
         path: String,
         root: String,
@@ -337,7 +403,7 @@ public final class FileSearchEngine {
         // `FileManager.attributesOfItem`, which builds a dictionary of about
         // fifteen keys per call — correct for the one file a reader chose, and
         // measured at roughly a millisecond a file when asked six hundred
-        // thousand times. Regular files only: the corpus holds symlinks, and a
+        // thousand times. Regular files only: the list holds symlinks, and a
         // symlink to a directory would otherwise be opened and read as one.
         var info = stat()
         guard path.withCString({ stat($0, &info) }) == 0,
@@ -349,10 +415,9 @@ public final class FileSearchEngine {
         let size = Int(info.st_size)
         guard size > 0, size <= limits.bytesPerFile else { return .skipped }
 
-        // An indexed path is a claim rather than a guarantee: a deletion this
-        // process saw can be resurrected by a newer generation, and a file can
-        // go away between the snapshot and the read. Both are skips, not
-        // errors — a run that failed because one file moved would be useless.
+        // A listed path is a claim rather than a guarantee: a file can go away
+        // between the listing and the read. That is a skip, not an error — a
+        // run that failed because one file moved would be useless.
         let descriptor = path.withCString { open($0, O_RDONLY) }
         guard descriptor >= 0 else { return .skipped }
         defer { close(descriptor) }

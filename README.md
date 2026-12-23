@@ -303,40 +303,19 @@ a surface is.
   italic, underline, inverse, dim, invisible, crossed-out,
   blink).
 
-### File index
+### Finding files
 
-`FileCorpusStore.shared` is the one index of every root a host
-opens, kept current by a file-events stream and by a slow sweep
-that rewalks whichever part is stalest. The stream can be late by
-minutes or drop a change without saying so, and a host often knows
-first. Three entry points let it say so:
+The file picker and Search in Files read a folder when someone
+searches it, and keep nothing between searches. A read goes from
+the top of the folder down for up to two seconds, so a repository
+is read whole and a very wide folder is read near its top. Typing
+a folder's name reads on inside it, and "Search deeper" reads the
+rest until it ends or is stopped.
 
-- `pathsChanged(_:)` — paths the host just wrote or removed, filed
-  at once rather than when the stream gets round to them. Call it
-  after the host's own tools touch a file: an agent's edit, a
-  save. A path no longer there counts as removed, and one under no
-  held root is ignored.
-- `setActiveFolders(_:)` — the folders the host's sessions work
-  in, rechecked about every thirty seconds for what the stream
-  missed, such as a build's or a shell's output. Call it whenever
-  that set changes, with the whole set: each call replaces the
-  last. A root's top, or a folder holding the home folder, is left
-  to the sweep as too large to recheck.
-- `watchExclusions` with `defaultWatchExclusions(home:)` — folders
-  the stream leaves out, or nil for the defaults: `Library`, the
-  index's own folder, and three agent scratch folders under
-  `.claude`. A list replaces the defaults rather than adding to
-  them, so a host wanting both passes
-  `defaultWatchExclusions(home:) + extra`. Set it before a root is
-  watched, because a running stream keeps the list it started
-  with. The first eight strictly under a root apply.
-
-Both calls are `nonisolated` and return at once, from any thread.
-What they find passes the same skip list and exclusions the stream
-does, so neither is a way round them. Neither moves the saved
-event positions a relaunch replays from: only the live stream
-does, since a change found another way says nothing about the
-events the stream has yet to deliver.
+- `SkippedFolders`: the folder names a search never goes into, a
+  built-in list plus what someone chose, kept in one file every
+  host shares.
+- `SkippedFoldersSettingsView`: the settings card that edits it.
 
 ### Reading files
 

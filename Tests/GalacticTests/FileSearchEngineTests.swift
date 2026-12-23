@@ -2,19 +2,24 @@ import XCTest
 
 @testable import Galactic
 
-/// The engine, against a real index over a real temp directory.
+/// The engine, against a real temp directory.
 ///
 /// The scanner's rules are asserted from string literals in
 /// `FileSearchScannerTests`; what only this file can assert is the part that
-/// depends on the corpus and the filesystem — that enumeration comes from the
-/// index and therefore inherits its skip list, that a file the index offers but
-/// the disk no longer has is a skip rather than a failure, and that the counts
-/// in the header mean what they say.
+/// depends on the listing and the filesystem — that the skipped folders are not
+/// searched, that a file listed but no longer on disk is a skip rather than a
+/// failure, what a folder cut short does, and that the counts in the header
+/// mean what they say.
+///
+/// A time limit of nothing lists one level, because each worker reads a folder
+/// before it looks at the clock.
 @MainActor
-final class FileSearchEngineTests: FileIndexIsolatedTestCase {
+final class FileSearchEngineTests: XCTestCase {
 
     private var home: URL!
     private var root: URL!
+    /// Held by the test: a dropped engine delivers nothing.
+    private var engine: FileSearchEngine!
 
     override func setUp() async throws {
         try await super.setUp()
@@ -26,13 +31,11 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: true
         )
-        await FileCorpusStore.shared.forgetAll()
-        FileIndexPaths.prepare()
+        engine = FileSearchEngine()
     }
 
     override func tearDown() async throws {
-        await FileCorpusStore.shared.forgetAll()
-        await FileIndexRefreshSweep.shared.stop()
+        engine.cancel()
         unsetenv("GALACTIC_HOME")
         try? FileManager.default.removeItem(at: home)
         try? FileManager.default.removeItem(at: root)
@@ -41,60 +44,43 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     // MARK: - Harness
 
-    @discardableResult
-    private func write(_ relative: String, _ contents: String) throws -> URL {
-        let url = root.appendingPathComponent(relative)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(contents.utf8).write(to: url)
-        return url
+    private func write(_ relative: String, _ contents: String) throws {
+        try writeBytes(relative, Array(contents.utf8))
     }
 
-    @discardableResult
-    private func writeBytes(_ relative: String, _ bytes: [UInt8]) throws -> URL
-    {
+    private func writeBytes(_ relative: String, _ bytes: [UInt8]) throws {
         let url = root.appendingPathComponent(relative)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
         try Data(bytes).write(to: url)
-        return url
     }
 
-    private func indexRoot(skipping skipList: Set<String> = []) async {
-        await withCheckedContinuation { continuation in
-            var resumed = false
-            FileCorpusStore.shared.startIndexing(
-                root: root, skipping: skipList,
-                onFinished: {
-                    guard !resumed else { return }
-                    resumed = true
-                    continuation.resume()
-                }
-            )
-        }
+    private func query(
+        _ text: String, caseSensitive: Bool = false, context: Int = 0
+    ) -> FileSearchQuery {
+        FileSearchQuery(
+            text: text, isCaseSensitive: caseSensitive, contextLines: context
+        )
     }
 
     private func search(
         _ text: String,
         caseSensitive: Bool = false,
         context: Int = 0,
-        limits: FileSearchEngine.Limits = .default
+        deeper: Bool = false,
+        limits: FileSearchEngine.Limits = .default,
+        onProgress: @escaping (FileSearchEngine.Progress) -> Void = { _ in }
     ) async -> FileSearchRun {
-        let engine = FileSearchEngine()
-        return await withCheckedContinuation { continuation in
+        await withCheckedContinuation { continuation in
             var resumed = false
             engine.search(
-                query: FileSearchQuery(
-                    text: text,
-                    isCaseSensitive: caseSensitive,
-                    contextLines: context
-                ),
+                query: query(text, caseSensitive: caseSensitive, context: context),
                 root: root,
+                deeper: deeper,
                 limits: limits,
+                onProgress: onProgress,
                 onFinished: { run in
                     guard !resumed else { return }
                     resumed = true
@@ -104,26 +90,59 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         }
     }
 
+    private func cutShort() {
+        engine.makeListing = { FileListing(root: $0, timeLimit: 0) }
+    }
+
+    /// A slice naming these files, whether or not they exist.
+    private func slice(naming paths: [String]) -> FileMatcher.Slice {
+        var writer = FileCorpusWriter()
+        for path in paths {
+            writer.add(relativePath: path, modified: nil, isDirectory: false)
+        }
+        return FileMatcher.Slice(
+            corpus: writer.finish(root: FilePaths.canonical(root))
+        )
+    }
+
+    private func scan(
+        _ text: String,
+        over slice: FileMatcher.Slice,
+        isWhole: Bool = true,
+        limits: FileSearchEngine.Limits = .default,
+        onBatch: (Int, Int) -> Void = { _, _ in }
+    ) -> FileSearchRun {
+        FileSearchEngine.run(
+            query: query(text),
+            slices: [slice],
+            root: FilePaths.canonical(root),
+            skipped: [],
+            isWhole: isWhole,
+            limits: limits,
+            cancellation: FileMatcher.Cancellation(),
+            onBatch: onBatch
+        )
+    }
+
     // MARK: - Finding things
 
     func testFindsAMatchInOneFileOfSeveral() async throws {
         try write("a.swift", "let x = 1\n")
         try write("b.swift", "let needle = 2\n")
         try write("c.swift", "let y = 3\n")
-        await indexRoot()
 
         let run = await search("needle")
 
         XCTAssertEqual(run.files.count, 1)
         XCTAssertEqual(run.files.first?.relativePath, "b.swift")
         XCTAssertEqual(run.matchCount, 1)
+        XCTAssertTrue(run.coversWholeFolder)
     }
 
     func testResultsAreInFileOrder() async throws {
         try write("z.swift", "needle\n")
         try write("a.swift", "needle\n")
         try write("m/inner.swift", "needle\n")
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -134,7 +153,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testNoMatchesIsAnEmptyRunRatherThanAFailure() async throws {
         try write("a.swift", "nothing here\n")
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -146,9 +164,16 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         )
     }
 
+    func testAnEmptyFolderIsAWholeRunThatFindsNothing() async {
+        let run = await search("needle")
+
+        XCTAssertTrue(run.isEmpty)
+        XCTAssertEqual(run.filesConsidered, 0)
+        XCTAssertTrue(run.coversWholeFolder)
+    }
+
     func testAnEmptyQueryFindsNothing() async throws {
         try write("a.swift", "anything\n")
-        await indexRoot()
 
         let run = await search("")
 
@@ -157,7 +182,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testCaseSensitivityIsHonoured() async throws {
         try write("a.swift", "Needle and needle\n")
-        await indexRoot()
 
         let sensitive = await search("needle", caseSensitive: true)
         let insensitive = await search("needle", caseSensitive: false)
@@ -168,7 +192,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testTheQueryTravelsWithTheRun() async throws {
         try write("a.swift", "needle\n")
-        await indexRoot()
 
         let run = await search("needle", caseSensitive: true, context: 3)
 
@@ -180,7 +203,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testContextLinesReachTheResult() async throws {
         try write("a.swift", "one\ntwo\nneedle\nfour\nfive\n")
-        await indexRoot()
 
         let run = await search("needle", context: 1)
 
@@ -189,12 +211,99 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         XCTAssertEqual(block.filter(\.isMatch).map(\.line), [3])
     }
 
+    // MARK: - A folder cut short
+
+    func testAFolderCutShortIsSearchedNearItsTopAndSaysSo() async throws {
+        try write("top.txt", "needle\n")
+        try write("nested/deep.txt", "needle\n")
+        cutShort()
+
+        let run = await search("needle")
+
+        XCTAssertEqual(run.files.map(\.relativePath), ["top.txt"])
+        XCTAssertFalse(run.coversWholeFolder)
+    }
+
+    func testADeeperSearchReadsAllOfIt() async throws {
+        try write("top.txt", "needle\n")
+        try write("nested/deep.txt", "needle\n")
+        cutShort()
+
+        let run = await search("needle", deeper: true)
+
+        XCTAssertEqual(
+            run.files.map(\.relativePath), ["nested/deep.txt", "top.txt"]
+        )
+        XCTAssertTrue(run.coversWholeFolder)
+    }
+
+    func testARunCutShortShowsItsFilesInPathOrder() throws {
+        try write("z.txt", "needle\n")
+        try write("a/inner.txt", "needle\n")
+
+        let run = scan(
+            "needle", over: slice(naming: ["z.txt", "a/inner.txt"]), isWhole: false
+        )
+
+        XCTAssertEqual(run.files.map(\.relativePath), ["a/inner.txt", "z.txt"])
+    }
+
+    /// More files than any one batch holds. None exists, which costs one failed
+    /// `stat` each.
+    func testTheTimeLimitEndsOnlyARunCutShort() {
+        let count = 512 * ProcessInfo.processInfo.activeProcessorCount + 1_024
+        let many = slice(naming: (0..<count).map { "f\($0)" })
+        let noTime = FileSearchEngine.Limits(secondsReading: 0)
+        var short: [Int] = []
+        var whole: [Int] = []
+
+        let cut = scan(
+            "needle", over: many, isWhole: false, limits: noTime,
+            onBatch: { read, _ in short.append(read) }
+        )
+        _ = scan(
+            "needle", over: many, limits: noTime,
+            onBatch: { read, _ in whole.append(read) }
+        )
+
+        XCTAssertEqual(short.count, 1, "one batch is read whatever the time")
+        XCTAssertLessThan(short.last ?? count, count)
+        XCTAssertEqual(cut.filesConsidered, count)
+        XCTAssertFalse(cut.coversWholeFolder)
+        XCTAssertEqual(whole.last, count)
+    }
+
+    func testFilesAreOrderedByPathOrNearestFirst() {
+        let paths = ["/r/b/c/d.txt", "/r/z.txt", "/r/b/a.txt", "/r/a.txt"]
+
+        XCTAssertEqual(
+            FileSearchEngine.ordered(paths, nearestFirst: false),
+            ["/r/a.txt", "/r/b/a.txt", "/r/b/c/d.txt", "/r/z.txt"]
+        )
+        XCTAssertEqual(
+            FileSearchEngine.ordered(paths, nearestFirst: true),
+            ["/r/a.txt", "/r/z.txt", "/r/b/a.txt", "/r/b/c/d.txt"]
+        )
+    }
+
+    // MARK: - Progress
+
+    func testProgressCountsTheListingAndThenTheFiles() async throws {
+        try write("a.txt", "needle\n")
+        try write("b.txt", "needle\n")
+        var progress: [FileSearchEngine.Progress] = []
+
+        _ = await search("needle", onProgress: { progress.append($0) })
+
+        XCTAssertEqual(progress.first, .listing(0))
+        XCTAssertEqual(progress.last, .reading(2, of: 2))
+    }
+
     // MARK: - What is not read
 
     func testABinaryFileIsSkipped() async throws {
         try writeBytes("bin.dat", Array("needle".utf8) + [0])
         try write("a.swift", "needle\n")
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -204,7 +313,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
     func testAnOversizedFileIsSkipped() async throws {
         try write("big.txt", String(repeating: "needle\n", count: 200))
         try write("small.txt", "needle\n")
-        await indexRoot()
 
         let run = await search(
             "needle",
@@ -216,7 +324,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testAnEmptyFileIsSkipped() async throws {
         try write("empty.txt", "")
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -225,13 +332,12 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         )
     }
 
-    /// The searcher inherits the index's skip list, and that is the whole point
-    /// of enumerating from the index: the picker cannot show a file in here, so
-    /// a search must not find one either.
+    /// The picker cannot show a file in here, so a search must not find one
+    /// either.
     func testASkippedDirectoryIsNotSearched() async throws {
         try write("src/a.swift", "needle\n")
         try write("node_modules/dep.js", "needle\n")
-        await indexRoot(skipping: ["node_modules"])
+        engine.makeListing = { FileListing(root: $0, skipping: ["node_modules"]) }
 
         let run = await search("needle")
 
@@ -242,22 +348,18 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         )
     }
 
-    /// An indexed path is a claim, not a guarantee. A file deleted between the
-    /// snapshot and the read must not fail the run.
-    func testAFileDeletedSinceIndexingIsSkipped() async throws {
-        let doomed = try write("gone.swift", "needle\n")
+    /// A listed path is a claim, not a guarantee. A file deleted between the
+    /// listing and the read must not fail the run.
+    func testAFileDeletedSinceListingIsSkipped() throws {
         try write("here.swift", "needle\n")
-        await indexRoot()
-        try FileManager.default.removeItem(at: doomed)
 
-        let run = await search("needle")
+        let run = scan("needle", over: slice(naming: ["gone.swift", "here.swift"]))
 
         XCTAssertEqual(run.files.map(\.relativePath), ["here.swift"])
     }
 
     func testDirectoriesAreNotSearched() async throws {
         try write("needle/inside.txt", "nothing\n")
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -272,7 +374,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
     func testConsideredAndScannedAreCountedApart() async throws {
         try write("text.txt", "nothing\n")
         try writeBytes("bin.dat", [1, 2, 0, 3])
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -284,7 +385,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testThePerFileCapReportsItself() async throws {
         try write("many.txt", String(repeating: "needle\n", count: 50))
-        await indexRoot()
 
         let run = await search(
             "needle",
@@ -300,7 +400,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
         for name in ["a", "b", "c", "d"] {
             try write("\(name).txt", String(repeating: "needle\n", count: 5))
         }
-        await indexRoot()
 
         let run = await search(
             "needle",
@@ -317,7 +416,6 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     func testAnUncappedRunReportsNoTruncation() async throws {
         try write("a.txt", "needle\n")
-        await indexRoot()
 
         let run = await search("needle")
 
@@ -327,24 +425,60 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
 
     // MARK: - Cancellation
 
-    func testCancellingBeforeTheRunLandsDeliversNothing() async throws {
+    func testCancellingWhileListingDeliversNothing() async throws {
+        try write("a.txt", "needle\n")
+        var made: FileListing?
+        engine.makeListing = {
+            let listing = FileListing(root: $0)
+            made = listing
+            return listing
+        }
+        var delivered = 0
+        var progress: [FileSearchEngine.Progress] = []
+        engine.search(
+            query: query("needle"),
+            root: root,
+            onProgress: { progress.append($0) },
+            onFinished: { _ in delivered += 1 }
+        )
+        let listing = try XCTUnwrap(made)
+        XCTAssertEqual(listing.reading, .top, "still listing")
+        let reported = progress.count
+
+        // The engine's own handler still runs, ahead of the wait's.
+        let rested = expectation(description: "the listing rests")
+        let engineChange = listing.onChange
+        listing.onChange = { [weak listing] in
+            engineChange()
+            if listing?.reading == FileListing.Reading.none { rested.fulfill() }
+        }
+        engine.cancel()
+        XCTAssertFalse(engine.isSearching)
+        await fulfillment(of: [rested], timeout: 60)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(delivered, 0)
+        XCTAssertEqual(progress.count, reported)
+    }
+
+    func testCancellingWhileFilesAreReadDeliversNothing() async throws {
         for i in 0..<200 {
             try write("f\(i).txt", "needle\n")
         }
-        await indexRoot()
-
-        let engine = FileSearchEngine()
         var delivered = 0
+        let cancelled = expectation(description: "cancelled while reading")
+
         engine.search(
-            query: FileSearchQuery(
-                text: "needle", isCaseSensitive: false, contextLines: 0
-            ),
+            query: query("needle"),
             root: root,
+            onProgress: { [weak self] progress in
+                guard case .reading = progress else { return }
+                self?.engine.cancel()
+                cancelled.fulfill()
+            },
             onFinished: { _ in delivered += 1 }
         )
-        engine.cancel()
-
-        // One turn is enough for a landed result to have been delivered.
+        await fulfillment(of: [cancelled], timeout: 60)
         try await Task.sleep(nanoseconds: 300_000_000)
 
         XCTAssertEqual(
@@ -355,15 +489,11 @@ final class FileSearchEngineTests: FileIndexIsolatedTestCase {
     func testASecondSearchSupersedesTheFirst() async throws {
         try write("a.txt", "alpha\n")
         try write("b.txt", "beta\n")
-        await indexRoot()
 
-        let engine = FileSearchEngine()
         var landed: [String] = []
         func run(_ text: String) {
             engine.search(
-                query: FileSearchQuery(
-                    text: text, isCaseSensitive: false, contextLines: 0
-                ),
+                query: query(text),
                 root: root,
                 onFinished: { landed.append($0.query.text) }
             )

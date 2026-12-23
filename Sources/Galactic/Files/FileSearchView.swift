@@ -135,6 +135,14 @@ public struct FileSearchView: View {
                     focus = .root
                     return .handled
                 }
+                // ⌥↩ is "Search deeper" from the keyboard.
+                .onKeyPress(keys: ["\r"]) { press in
+                    guard press.modifiers.contains(.option) else { return .ignored }
+                    // A key press runs inside a view update, where publishing
+                    // isn't allowed.
+                    DispatchQueue.main.async { presenter.searchDeeper() }
+                    return .handled
+                }
             caseToggle
         }
         .padding(.horizontal, 12)
@@ -181,13 +189,18 @@ public struct FileSearchView: View {
             if presenter.isSearching {
                 ProgressView()
                     .controlSize(.small)
-                Text("Searching…")
+                Text(searching)
             } else if let run = presenter.lastRun {
                 Text(summary(of: run))
             } else {
                 Text("Return to search")
             }
             Spacer()
+            if presenter.isSearching {
+                Text("esc to stop")
+            } else if presenter.canSearchDeeper, let run = presenter.lastRun {
+                deeperButton(root: run.root)
+            }
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -195,14 +208,40 @@ public struct FileSearchView: View {
         .padding(.vertical, 7)
     }
 
+    private func deeperButton(root: String) -> some View {
+        Button {
+            presenter.searchDeeper()
+        } label: {
+            HStack(spacing: 6) {
+                Text(FileListingText.searchDeeper(in: root))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("⌥↩").foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+        }
+        .controlSize(.small)
+    }
+
+    private var searching: String {
+        switch presenter.progress {
+        case .listing(let found)? where found > 0:
+            "Searching… \(found.formatted()) files found"
+        case .reading(let read, let total)?:
+            "Searching… \(read.formatted()) of \(total.formatted()) files"
+        default:
+            "Searching…"
+        }
+    }
+
     private func summary(of run: FileSearchRun) -> String {
-        guard run.wasRootIndexed else { return "Not indexed yet" }
-        guard run.matchCount > 0 else { return "No matches" }
+        let near = run.coversWholeFolder ? "" : " near the top"
+        guard run.matchCount > 0 else { return "No matches" + near }
         let matches = run.matchCount == 1
             ? "1 match" : "\(run.matchCount.formatted()) matches"
         let files = run.files.count == 1
             ? "1 file" : "\(run.files.count.formatted()) files"
-        return "\(matches) in \(files)"
+        return "\(matches) in \(files)" + near
     }
 
     /// AppKit's backtab, which is what Shift-Tab is sent as.

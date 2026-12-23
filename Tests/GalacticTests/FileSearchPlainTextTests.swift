@@ -22,7 +22,7 @@ final class FileSearchPlainTextTests: XCTestCase {
         files: [FileSearchFileResult] = [],
         truncation: FileSearchRun.Truncation? = nil,
         skipped: [String] = [],
-        indexed: Bool = true,
+        whole: Bool = true,
         caseSensitive: Bool = false
     ) -> FileSearchRun {
         FileSearchRun(
@@ -36,7 +36,7 @@ final class FileSearchPlainTextTests: XCTestCase {
             matchCount: files.reduce(0) { $0 + $1.matchCount },
             truncation: truncation,
             skippedNames: skipped,
-            wasRootIndexed: indexed
+            coversWholeFolder: whole
         )
     }
 
@@ -157,10 +157,24 @@ final class FileSearchPlainTextTests: XCTestCase {
         XCTAssertTrue(FileSearchPlainText.render(run: run()).contains("No matches."))
     }
 
-    func testAnUnindexedRootSaysSo() {
-        let out = FileSearchPlainText.render(run: run(indexed: false))
-        XCTAssertTrue(out.contains("not indexed yet"))
-        XCTAssertFalse(out.contains("No matches."))
+    func testARunCutShortSaysWhatItCovered() {
+        let out = FileSearchPlainText.render(run: run(whole: false))
+        XCTAssertTrue(
+            out.hasPrefix(
+                "Searched 1,000 files near the top of /root for \"needle\" "
+                    + "(case insensitive)\n"
+                    + "Deeper folders were not searched. "
+                    + "Press ⇧⌘F, then Search deeper.\n"
+            ),
+            out
+        )
+        XCTAssertTrue(out.contains("No matches."))
+    }
+
+    func testAWholeRunDoesNotSayItStoppedShort() {
+        let out = FileSearchPlainText.render(run: run())
+        XCTAssertFalse(out.contains("near the top"))
+        XCTAssertFalse(out.contains("Search deeper"))
     }
 
     func testCaseSensitivityIsStated() {

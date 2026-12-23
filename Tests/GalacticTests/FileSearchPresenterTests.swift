@@ -1,11 +1,12 @@
 import AppKit
+import Combine
 import XCTest
 
 @testable import Galactic
 
 /// The search panel's lifecycle, its seams, and its per-owner memory.
 ///
-/// The engine has its own suite against a real corpus; what only this file can
+/// The engine has its own suite against real files; what only this file can
 /// assert is the modal behaviour and the state that survives a close — plus the
 /// mutual exclusion with the picker, which is the one piece of cross-presenter
 /// coupling in the package and therefore the one nothing else would catch.
@@ -13,18 +14,24 @@ import XCTest
 final class FileSearchPresenterTests: XCTestCase {
 
     private var root: URL!
+    private var home: URL!
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("search-presenter-\(UUID().uuidString)")
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("search-home-\(UUID().uuidString)")
+        setenv("GALACTIC_HOME", home.path, 1)
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: true
         )
     }
 
     override func tearDownWithError() throws {
+        unsetenv("GALACTIC_HOME")
         try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: home)
     }
 
     private func presenter(owner: @escaping () -> String = { "default" })
@@ -279,6 +286,131 @@ final class FileSearchPresenterTests: XCTestCase {
         XCTAssertNotNil(
             p.lastRun, "so the panel can summarise what it last found"
         )
+    }
+
+    func testProgressIsPublishedAndThenCleared() async throws {
+        try writeNestedMatch()
+        let p = presenter()
+        p.present()
+        p.query = "needle"
+        var published: [FileSearchEngine.Progress] = []
+        let watching = p.$progress.sink { progress in
+            if let progress { published.append(progress) }
+        }
+        defer { watching.cancel() }
+
+        _ = await committedRun(p)
+
+        XCTAssertEqual(published.last, .reading(2, of: 2))
+        XCTAssertNil(p.progress)
+    }
+
+    func testClosingWhileSearchingLeavesNothingSearching() async throws {
+        try writeNestedMatch()
+        let p = presenter()
+        var runs = 0
+        p.onRun = { _ in runs += 1 }
+        p.present()
+        p.query = "needle"
+        p.commit()
+        XCTAssertTrue(p.isSearching)
+
+        p.dismiss()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertFalse(p.isSearching)
+        XCTAssertNil(p.progress)
+        XCTAssertEqual(runs, 0)
+    }
+
+    // MARK: - Search deeper
+
+    func testARunCutShortCanSearchDeeper() async throws {
+        try writeNestedMatch()
+        let p = presenter()
+        cutShort(p)
+        p.present()
+        p.query = "needle"
+
+        let run = await committedRun(p)
+        p.present()
+
+        XCTAssertFalse(run.coversWholeFolder)
+        XCTAssertTrue(p.canSearchDeeper)
+    }
+
+    func testAWholeRunCannotSearchDeeper() async throws {
+        try writeNestedMatch()
+        let p = presenter()
+        p.present()
+        p.query = "needle"
+
+        let run = await committedRun(p)
+        p.present()
+
+        XCTAssertTrue(run.coversWholeFolder)
+        XCTAssertFalse(p.canSearchDeeper)
+    }
+
+    func testAChangedQuestionCannotSearchDeeper() async throws {
+        try writeNestedMatch()
+        let p = presenter()
+        cutShort(p)
+        p.present()
+        p.query = "needle"
+        _ = await committedRun(p)
+        p.present()
+
+        p.query = "needles"
+        XCTAssertFalse(p.canSearchDeeper)
+
+        p.query = "needle "
+        XCTAssertTrue(p.canSearchDeeper, "it is trimmed before it is asked")
+
+        p.toggleCaseSensitivity()
+        XCTAssertFalse(p.canSearchDeeper)
+    }
+
+    func testSearchingDeeperDeliversAWholeRun() async throws {
+        try writeNestedMatch()
+        let p = presenter()
+        cutShort(p)
+        p.present()
+        p.query = "needle"
+        _ = await committedRun(p)
+        p.present()
+
+        let run = await deliveredRun(p, after: { p.searchDeeper() })
+        p.present()
+
+        XCTAssertTrue(run.coversWholeFolder)
+        XCTAssertEqual(
+            run.files.map(\.relativePath), ["inner/deep.txt", "top.txt"]
+        )
+        XCTAssertFalse(p.canSearchDeeper)
+    }
+
+    func testARunThatLandsAfterTheFolderChangedCannotSearchDeeper() async throws {
+        try writeNestedMatch()
+        let inner = root.appendingPathComponent("inner")
+        var folder: URL = root
+        let p = presenter()
+        p.rootProvider = { folder }
+        p.onChangeRoot = { folder = $0 }
+        cutShort(p)
+        p.present()
+        p.query = "needle"
+
+        _ = await deliveredRun(p, after: {
+            p.commit()
+            p.rootFieldModel.beginEditing()
+            p.rootFieldModel.edit(inner.path)
+            p.rootFieldModel.commit()
+        })
+        p.present()
+
+        XCTAssertNotNil(p.lastRun)
+        XCTAssertFalse(p.canSearchDeeper)
     }
 
     // MARK: - Standing down
@@ -581,6 +713,17 @@ final class FileSearchPresenterTests: XCTestCase {
 
     // MARK: - Helper
 
+    private func writeNestedMatch() throws {
+        try Data("needle\n".utf8).write(to: root.appendingPathComponent("top.txt"))
+        let inner = try makeDir("inner")
+        try Data("needle\n".utf8).write(to: inner.appendingPathComponent("deep.txt"))
+    }
+
+    /// A time limit of nothing lists the top level only.
+    private func cutShort(_ p: FileSearchPresenter) {
+        p.makeListing = { FileListing(root: $0, timeLimit: 0) }
+    }
+
     /// Wait for the offered folders to land.
     ///
     /// The directory is read off the main actor, the same way the picker reads
@@ -607,6 +750,15 @@ final class FileSearchPresenterTests: XCTestCase {
         _ p: FileSearchPresenter,
         extra: @escaping (FileSearchRun) -> Void = { _ in }
     ) async -> FileSearchRun {
+        await deliveredRun(p, extra: extra, after: { p.commit() })
+    }
+
+    /// The run that arrives once `start` has been called.
+    private func deliveredRun(
+        _ p: FileSearchPresenter,
+        extra: @escaping (FileSearchRun) -> Void = { _ in },
+        after start: () -> Void
+    ) async -> FileSearchRun {
         await withCheckedContinuation { continuation in
             var resumed = false
             p.onRun = { run in
@@ -615,7 +767,7 @@ final class FileSearchPresenterTests: XCTestCase {
                 resumed = true
                 continuation.resume(returning: run)
             }
-            p.commit()
+            start()
         }
     }
 }

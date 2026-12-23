@@ -90,7 +90,6 @@ public struct FileSearchRun: Equatable, Sendable {
     ///
     /// Modelled rather than left implicit, because the alternative — a capped
     /// run that looks complete — reads as "this is everything" when it is not.
-    /// The corpus walk already reports truncation for the same reason.
     public enum Truncation: Equatable, Sendable {
         case matchCap(Int)
         case fileCap(Int)
@@ -100,7 +99,7 @@ public struct FileSearchRun: Equatable, Sendable {
     public let root: String
     public let files: [FileSearchFileResult]
 
-    /// Files the index offered.
+    /// Files listed.
     public let filesConsidered: Int
     /// Files actually read. Lower than `filesConsidered` by the binaries, the
     /// oversized, and the ones that had gone away.
@@ -108,17 +107,15 @@ public struct FileSearchRun: Equatable, Sendable {
     public let matchCount: Int
     public let truncation: Truncation?
 
-    /// Directory names the index never held, so the header can say what was
+    /// Folder names the search never went into, so the header can say what was
     /// not looked at. A search that quietly skips `log/` reads as a bug later.
     public let skippedNames: [String]
 
-    /// False when the index holds nothing for this root.
+    /// False when folders or files were left unread because the folder is wide.
     ///
-    /// Distinguished from "no matches" because the two are not the same claim
-    /// and the wrong one is a lie: an unindexed root returns no files for a
-    /// reason that has nothing to do with the query, and a header saying
-    /// "0 matches" would be read as "this string is not in your project".
-    public let wasRootIndexed: Bool
+    /// "No matches" from such a run is a claim about the top of the folder only,
+    /// and has to be said that way.
+    public let coversWholeFolder: Bool
 
     public init(
         query: FileSearchQuery,
@@ -129,7 +126,7 @@ public struct FileSearchRun: Equatable, Sendable {
         matchCount: Int,
         truncation: Truncation?,
         skippedNames: [String],
-        wasRootIndexed: Bool = true
+        coversWholeFolder: Bool = true
     ) {
         self.query = query
         self.root = root
@@ -139,7 +136,7 @@ public struct FileSearchRun: Equatable, Sendable {
         self.matchCount = matchCount
         self.truncation = truncation
         self.skippedNames = skippedNames
-        self.wasRootIndexed = wasRootIndexed
+        self.coversWholeFolder = coversWholeFolder
     }
 
     public var isEmpty: Bool { files.isEmpty }
