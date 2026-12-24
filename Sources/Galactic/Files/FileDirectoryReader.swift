@@ -54,7 +54,7 @@ enum FileDirectoryReader {
     /// on the same string answers its contents. Without the second attempt a
     /// symlinked folder expands to nothing — it opens, it is a directory, and
     /// it is empty, which reads as a genuinely empty folder rather than as a
-    /// failure. `~/projects/implementation-plans` is one such link.
+    /// failure.
     ///
     /// Tried in this order rather than always by path: the URL form prefetches
     /// the resource values `isBrowsableDirectory` then reads back for free,
@@ -97,12 +97,12 @@ enum FileDirectoryReader {
     ///
     /// **`isDirectoryKey` has `lstat` semantics: it is false for every symlink,
     /// including one pointing straight at a directory.** Measured — `/tmp`,
-    /// `/var`, `/etc` and `~/projects/implementation-plans` all answer false,
+    /// `/var`, `/etc` and a link like `~/projects/linked-folder` all answer false,
     /// so enumerating `/` with that predicate alone yields no `tmp`, `var` or
     /// `etc` at all, and a symlinked project folder is invisible.
     ///
     /// `resolvingSymlinksInPath()` is not the repair: measured, it answers
-    /// false for `/tmp` and true for `implementation-plans`, so it disagrees
+    /// false for `/tmp` and true for `linked-folder`, so it disagrees
     /// with itself. `fileExists(atPath:isDirectory:)` follows the link and was
     /// true for every case above, so the link is settled with a `stat` — but
     /// only when the entry *is* a link, which keeps one syscall off the
