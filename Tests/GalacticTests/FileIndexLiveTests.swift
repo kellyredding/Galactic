@@ -259,7 +259,8 @@ final class FileIndexLiveTests: FileIndexIsolatedTestCase {
     }
 
     /// The tests that need the machine's real file-change service run only when
-    /// asked for: `GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests`.
+    /// asked for:
+    /// `bin/clean-env GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests`.
     private func requireLiveFileEvents() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["GALACTIC_LIVE_TESTS"] == "1",

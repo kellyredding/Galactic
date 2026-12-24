@@ -19,8 +19,8 @@ Galactic owns three things on behalf of its consumers:
 
 ## Testing
 
-`swift test` is the gate. Besides the package tests, it runs
-ast-grep's rules in `Lint/rules` over every Swift file here: they
+`bin/clean-env swift test` is the gate. Besides the package tests, it
+runs ast-grep's rules in `Lint/rules` over every Swift file here: they
 refuse the shapes Swift's optimizer miscompiles
 (swiftlang/swift#92698), which no unoptimized test run shows. So it
 needs ast-grep:
@@ -29,12 +29,18 @@ needs ast-grep:
 brew install ast-grep
 ```
 
+Start every `swift build` and `swift test` through `bin/clean-env`.
+SwiftPM saves the environment it is given in `.build`, any credential
+your shell exports included, and the script passes on only the few
+variables a build needs. A variable meant for a test goes after it, as
+below; set in front, it is dropped and the test skips.
+
 Two tests need the machine's real file-change service (FSEvents), which
-on some machines delivers nothing for a minute or more, so `swift test`
+on some machines delivers nothing for a minute or more, so the full run
 skips them at once. Run them before a release:
 
 ```bash
-GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests
+bin/clean-env GALACTIC_LIVE_TESTS=1 swift test --filter FileIndexLiveTests
 ```
 
 On a machine whose service never delivers, the first of them still ends
@@ -108,8 +114,8 @@ Edit `Package.swift`:
 ### Step 3 — Verify Galactic builds and tests
 
 ```bash
-swift build
-swift test
+bin/clean-env swift build
+bin/clean-env swift test
 ```
 
 The package tests are a minimal public-surface smoke check; they

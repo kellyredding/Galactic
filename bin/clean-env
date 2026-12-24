@@ -1,0 +1,66 @@
+#!/bin/bash -p
+# Runs COMMAND with only the variables a build needs. Xcode and SwiftPM save
+# the environment they are given in their build folders, credentials included,
+# so it goes right in front of the tool, where nothing can load more:
+#
+#   clean-env [NAME=VALUE]... COMMAND [ARG]...
+#
+# RK_CLEAN_KEEP names more variables to keep, words. Neither it nor NAME=VALUE
+# is for a secret: what is kept is saved to disk, and shows in ps.
+#
+# Started as itself, never `bash clean-env`: -p keeps bash from loading
+# BASH_ENV's file first, which could change PATH, or a function it was handed.
+#
+# Copied from ReleaseKit's bin/clean-env at a3b3ea24c82f3489b241a81ee9fa87d8c4eab411;
+# a fix belongs there first.
+set -euf -o pipefail
+
+rkc_refuse() { echo "clean-env: $1" >&2; exit 2; }
+[[ -o privileged ]] || rkc_refuse "run it as a command of its own, not through bash, which loads BASH_ENV's file first"
+
+rkc_name='^[A-Za-z_][A-Za-z0-9_]*$'
+rkc_given=()
+while [[ "${1:-}" == *=* ]]; do
+  [[ "${1%%=*}" =~ $rkc_name ]] || rkc_refuse "takes NAME=VALUE words, then a command"
+  rkc_given+=("$1")
+  shift
+done
+# With no command, env would print what is kept.
+[[ -n "${1:-}" ]] || rkc_refuse "usage: clean-env [NAME=VALUE]... COMMAND [ARG]..."
+
+rkc_kept=()
+rkc_all_git=false
+# The ones that choose an Xcode, an SDK or a macOS are here because a build
+# without them quietly makes something else, RK_SANDBOX because without it a
+# `swift test` that installs could reach this account's own home, and
+# CLAUDECODE because without it the guards would take an agent for a person.
+for rkc_word in HOME USER LOGNAME SHELL PATH TMPDIR LANG LC_ALL LC_CTYPE \
+    DEVELOPER_DIR TOOLCHAINS SDKROOT MACOSX_DEPLOYMENT_TARGET \
+    GH_CONFIG_DIR XDG_CONFIG_HOME GIT_TERMINAL_PROMPT RK_SANDBOX CLAUDECODE \
+    ${RK_CLEAN_KEEP:-}; do
+  # Never shown: a word that isn't a name may be NAME=VALUE.
+  [[ "$rkc_word" =~ $rkc_name ]] || rkc_refuse "RK_CLEAN_KEEP takes variables' names, spaces between them, and holds a word that isn't one"
+  if [[ "$rkc_word" == GIT_CONFIG_COUNT ]]; then rkc_all_git=true; continue; fi
+  [[ -z "${!rkc_word+set}" ]] || rkc_kept+=("$rkc_word=${!rkc_word}")
+done
+
+# A git setting given as variables can hold a token (a header, a URL), so only
+# the sign-in git-credentials.sh lends is kept, a command and never a token;
+# every one is with GIT_CONFIG_COUNT in RK_CLEAN_KEEP.
+rkc_n=0
+rkc_left=0
+[[ "${GIT_CONFIG_COUNT:-0}" =~ ^[0-9]{1,4}$ ]] || rkc_refuse "GIT_CONFIG_COUNT isn't a count of git settings"
+for (( rkc_i = 0; rkc_i < 10#${GIT_CONFIG_COUNT:-0}; rkc_i++ )); do
+  rkc_key="GIT_CONFIG_KEY_$rkc_i" rkc_value="GIT_CONFIG_VALUE_$rkc_i"
+  if $rkc_all_git || [[ "${!rkc_key-}" == credential.https://github.com.helper \
+      && ( -z "${!rkc_value-}" || "${!rkc_value-}" == "!HOME='"*"' gh auth git-credential" ) ]]; then
+    rkc_kept+=("GIT_CONFIG_KEY_$rkc_n=${!rkc_key-}" "GIT_CONFIG_VALUE_$rkc_n=${!rkc_value-}")
+    rkc_n=$((rkc_n + 1))
+  else
+    rkc_left=$((rkc_left + 1))
+  fi
+done
+(( rkc_n == 0 )) || rkc_kept+=("GIT_CONFIG_COUNT=$rkc_n")
+(( rkc_left == 0 )) || echo "clean-env: left out $rkc_left of GIT_CONFIG_COUNT's git settings, which could hold a token; to keep them, on disk too, name GIT_CONFIG_COUNT in RK_CLEAN_KEEP" >&2
+
+exec /usr/bin/env -i -- ${rkc_kept[@]+"${rkc_kept[@]}"} ${rkc_given[@]+"${rkc_given[@]}"} "$@"
