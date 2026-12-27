@@ -3,11 +3,13 @@ import XCTest
 /// `bin/clean-env` runs from this package; ReleaseKit's own specs prove the rest.
 final class CleanEnvTests: XCTestCase {
 
+    private let script = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("bin/clean-env")
+
     func testItKeepsAListedVariableDropsAnotherAndPassesOnTheStatus() throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("bin/clean-env")
+        process.executableURL = script
         process.arguments = ["/bin/sh", "-c", "echo \"${LANG-unset} ${MADE_UP-unset}\"; exit 7"]
         process.environment = ["LANG": "kept", "MADE_UP": "leaked"]
         let pipe = Pipe()
@@ -18,5 +20,26 @@ final class CleanEnvTests: XCTestCase {
 
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "kept unset\n")
         XCTAssertEqual(process.terminationStatus, 7)
+    }
+
+    func testAShellTraceNeverPrintsATokenFromAGitSetting() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-px", script.path, "/usr/bin/true"]
+        process.environment = [
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
+            "GIT_CONFIG_VALUE_0": "!echo password=made-up-token",
+        ]
+        let pipe = Pipe()
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let trace = String(decoding: data, as: UTF8.self)
+
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertTrue(trace.contains("+ set +x"), "the trace was on, and stopped here")
+        XCTAssertFalse(trace.contains("made-up-token"))
     }
 }

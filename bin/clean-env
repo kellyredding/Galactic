@@ -11,9 +11,11 @@
 # Started as itself, never `bash clean-env`: -p keeps bash from loading
 # BASH_ENV's file first, which could change PATH, or a function it was handed.
 #
-# Copied from ReleaseKit's bin/clean-env at a3b3ea24c82f3489b241a81ee9fa87d8c4eab411;
+# Copied from ReleaseKit's bin/clean-env at f93d2743a24190b51831a5304ac7db4f1d0d912b;
 # a fix belongs there first.
 set -euf -o pipefail
+# A trace would print every value it looks at, a token in git's settings too.
+set +x
 
 rkc_refuse() { echo "clean-env: $1" >&2; exit 2; }
 [[ -o privileged ]] || rkc_refuse "run it as a command of its own, not through bash, which loads BASH_ENV's file first"
