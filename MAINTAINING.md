@@ -19,11 +19,12 @@ Galactic owns three things on behalf of its consumers:
 
 ## Testing
 
-`bin/clean-env swift test` is the gate. Besides the package tests, it
-runs ast-grep's rules in `Lint/rules` over every Swift file here: they
-refuse the shapes Swift's optimizer miscompiles
-(swiftlang/swift#92698), which no unoptimized test run shows. So it
-needs ast-grep:
+`bin/clean-env swift test` is the gate. Run the whole suite before
+committing; it is fast enough that there is no reason to run a subset.
+Besides the package tests, it runs ast-grep's rules in `Lint/rules`
+over every Swift file here: they refuse the shapes Swift's optimizer
+miscompiles (swiftlang/swift#92698), which no unoptimized test run
+shows. So it needs ast-grep:
 
 ```bash
 brew install ast-grep
@@ -138,8 +139,8 @@ Releases follow [Semantic Versioning](https://semver.org/):
 
 | Bump | When |
 |------|------|
-| **Patch** (`0.1.0` → `0.1.1`) | SwiftTerm pin bump or internal refactor with no public-API change |
-| **Minor** (`0.1.0` → `0.2.0`) | Additive public-API change (new types, new protocol members with defaults, new factory cases) |
+| **Patch** | A fix, a SwiftTerm pin bump or a refactor, with no new public surface and no behaviour a host notices |
+| **Minor** | New public surface, or behaviour a host notices: what Stop does to a session's processes, or a new type the apps build on |
 | **Major** (`0.1.0` → `1.0.0`) | Breaking public-API change (renamed protocol member, removed type, changed factory signature) |
 
 While the major version is zero, a breaking change is a **minor** bump
@@ -147,11 +148,17 @@ instead, as the README's status section promises consumers. Going to
 `1.0.0` is a decision about stability, not something a breaking change
 triggers on its own.
 
-```bash
-git tag v<next>
-git push origin main
-git push origin v<next>
-```
+Releases are tags only. There are no GitHub releases.
+
+1. Commit to `main` and push.
+2. Point the README at the new version in a commit of its own,
+   `docs(readme): point the installation example at X.Y.Z`. It updates
+   the status line and the `exact:` installation example, and its body
+   says why the bump is major, minor or patch. It lands before the
+   tag, because a tag is immutable once anything has resolved
+   against it.
+3. Tag that commit with a lightweight tag `vX.Y.Z`, push `main` and
+   the tag, and confirm with `git ls-remote --tags origin vX.Y.Z`.
 
 Then notify consumers — each consumer app updates its own
 `Package.swift` or `project.yml` pin to the new Galactic tag.
