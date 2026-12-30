@@ -180,12 +180,18 @@ public struct SubmitVerification {
     /// Whether the session is still alive and worth retrying into.
     public let isAlive: () -> Bool
 
+    /// Read as each extra submit is about to go out; false holds that press. A
+    /// press can answer a prompt or question a running turn has raised.
+    public let mayPress: () -> Bool
+
     public init(
         isAccepted: @escaping () -> Bool,
-        isAlive: @escaping () -> Bool
+        isAlive: @escaping () -> Bool,
+        mayPress: @escaping () -> Bool = { true }
     ) {
         self.isAccepted = isAccepted
         self.isAlive = isAlive
+        self.mayPress = mayPress
     }
 }
 
@@ -206,7 +212,8 @@ public enum SubmitOutcome: Equatable {
     /// The agent reported taking the prompt.
     case accepted
 
-    /// The bound passed with no report, after any retries the policy allowed.
+    /// No report came in the time watched, after any retries the policy
+    /// allowed.
     ///
     /// Deliberately not called "lost". A harness that queues prompts of its own
     /// acknowledges one when it dequeues it, which can be far later than a
@@ -278,6 +285,9 @@ extension TerminalBackend {
     ///   - isAlive: Whether the session is still worth writing to. Checked
     ///     before the write and again before the submit, because the gap
     ///     between them is long enough for a process to die in.
+    ///   - willType: Runs as the text is about to be written, and not at all
+    ///     when nothing is.
+    ///   - watchRounds: See `verifySubmission`.
     ///   - then: Runs exactly once when the gesture finishes or abandons, on
     ///     either path. A caller serializing sends releases its gate here, so
     ///     skipping it on the abandon path would strand a queue.
@@ -290,8 +300,10 @@ extension TerminalBackend {
         _ command: String,
         harness: AgentHarness,
         isAlive: @escaping () -> Bool,
+        willType: (() -> Void)? = nil,
         verification: SubmitVerification?,
         retry: SubmitRetryPolicy = .resubmit,
+        watchRounds: Int = AgentInboxConsumer.attemptCeiling,
         then: (() -> Void)? = nil,
         outcome: ((SubmitOutcome) -> Void)? = nil
     ) {
@@ -318,6 +330,7 @@ extension TerminalBackend {
             // anything past a pty's ~1022 bytes is well before it has landed —
             // so the submit sent the part that had arrived and the rest turned
             // up afterwards, unattached, as a fragment of its own.
+            willType?()
             self.send(text: text, asPaste: false) { wrote in
                 SessionSubmit.log(
                     String(
@@ -330,9 +343,7 @@ extension TerminalBackend {
                 guard wrote else {
                     // Not submitted, deliberately. A fragment submitted reads
                     // as a whole instruction, which is worse than one that
-                    // never went — and the retry policy can still resend the
-                    // whole thing, which a half-submitted prompt cannot be
-                    // rescued into.
+                    // never went.
                     SessionSubmit.log(
                         "  not submitting a partial write")
                     then?()
@@ -354,6 +365,7 @@ extension TerminalBackend {
                         harness: harness,
                         verification: verification,
                         retry: retry,
+                        watchRounds: watchRounds,
                         outcome: outcome
                     )
                     then?()
@@ -380,11 +392,17 @@ extension TerminalBackend {
     /// swallowed with the text still in the composer is the loss this recovers;
     /// when the prompt did land, the composer is empty and Claude Code ignores
     /// the keystroke.
+    ///
+    /// Once nothing more will be pressed, the watch goes on until
+    /// `watchRounds` rounds of that schedule have passed. The default is as
+    /// long as an inbox message got when it was typed that many times; pass 1
+    /// for a send that nothing waits on.
     public func verifySubmission(
         harness: AgentHarness,
         verification: SubmitVerification?,
         retry: SubmitRetryPolicy = .resubmit,
         retriesLeft: Int? = nil,
+        watchRounds: Int = AgentInboxConsumer.attemptCeiling,
         outcome: ((SubmitOutcome) -> Void)? = nil
     ) {
         guard let verification else {
@@ -422,42 +440,62 @@ extension TerminalBackend {
                 return
             }
 
-            // Worded as unconfirmed rather than lost: no confirmation inside
-            // the window is not evidence the prompt went missing.
-            guard case .resubmit = retry else {
+            if retry == .resubmit, remaining > 0 {
                 SessionSubmit.log(
-                    String(
-                        format:
-                            "  unconfirmed after %.1fs — not resubmitted "
-                            + "(may still be accepted later)",
-                        harness.submitVerifyTimeout)
-                )
-                outcome?(.unconfirmed)
-                return
-            }
-            if remaining <= 0 {
-                SessionSubmit.log("  unconfirmed — retries exhausted, giving up")
-                outcome?(.unconfirmed)
+                    "  unconfirmed — pressing submit again (\(remaining) left)")
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + harness.inputPacingDelay
+                ) { [weak self] in
+                    guard let self, verification.isAlive() else {
+                        outcome?(.abandoned)
+                        return
+                    }
+                    // A held press still counts, so the watch ends when it
+                    // would have.
+                    if verification.mayPress() {
+                        self.submitPrompt(harness: harness)
+                    } else {
+                        SessionSubmit.log("  held — submit not pressed")
+                    }
+                    self.verifySubmission(
+                        harness: harness,
+                        verification: verification,
+                        retry: retry,
+                        retriesLeft: remaining - 1,
+                        watchRounds: watchRounds,
+                        outcome: outcome
+                    )
+                }
                 return
             }
 
-            SessionSubmit.log(
-                "  unconfirmed — pressing submit again (\(remaining) left)")
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + harness.inputPacingDelay
-            ) { [weak self] in
-                guard let self, verification.isAlive() else {
+            let presses =
+                retry == .resubmit ? harness.maxSubmitRetries + 1 : 1
+            let rest =
+                Double(max(watchRounds - 1, 0) * presses)
+                * (harness.inputPacingDelay + harness.submitVerifyTimeout)
+            if rest > 0 {
+                SessionSubmit.log(
+                    String(
+                        format: "  unconfirmed — watching %.1fs more", rest))
+            }
+            self.awaitAcceptance(
+                deadline: Date() + rest,
+                harness: harness,
+                verification: verification
+            ) { accepted in
+                guard verification.isAlive() else {
                     outcome?(.abandoned)
                     return
                 }
-                self.submitPrompt(harness: harness)
-                self.verifySubmission(
-                    harness: harness,
-                    verification: verification,
-                    retry: retry,
-                    retriesLeft: remaining - 1,
-                    outcome: outcome
-                )
+                // Worded as unconfirmed rather than lost: no confirmation in
+                // the time watched is not evidence the prompt went missing.
+                SessionSubmit.log(
+                    accepted
+                        ? "  accepted late"
+                        : "  unconfirmed — giving up "
+                            + "(may still be accepted later)")
+                outcome?(accepted ? .accepted : .unconfirmed)
             }
         }
     }

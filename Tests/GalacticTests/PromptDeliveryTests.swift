@@ -155,6 +155,36 @@ final class PromptDeliveryTests: XCTestCase {
         )
     }
 
+    // MARK: - Saying that it typed
+
+    func testWillTypeRunsOnceAsTheTextIsWritten() {
+        let backend = readyBackend()
+        var writtenWhenCalled: [Int] = []
+
+        backend.deliverPrompt(
+            "/handoff", harness: harness(), isAlive: { true },
+            willType: { writtenWhenCalled.append(backend.written.count) },
+            verification: nil
+        )
+        settle()
+
+        XCTAssertEqual(writtenWhenCalled, [0])
+        XCTAssertEqual(backend.written.count, 1)
+    }
+
+    func testWillTypeDoesNotRunWhenNothingIsWritten() {
+        let backend = readyBackend()
+        var ran = false
+
+        backend.deliverPrompt(
+            "/handoff", harness: harness(), isAlive: { false },
+            willType: { ran = true }, verification: nil
+        )
+        settle(2)
+
+        XCTAssertFalse(ran)
+    }
+
     // MARK: - Liveness and the completion hook
 
     /// A caller serializing sends releases its gate in `then`. Skipping it on

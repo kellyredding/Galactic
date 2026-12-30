@@ -181,18 +181,9 @@ final class AgentInboxConsumerTests: XCTestCase {
         XCTAssertEqual(inbox.entries.first?.attempts, 1)
     }
 
-    /// A failure retries, because the blocker it answers is usually transient.
-    ///
-    /// The case that pays for this is an aborted turn: the agent stops being
-    /// readable for as long as it takes to unwind, a write inside that window
-    /// is swallowed whole, and the same write lands seconds later. Refusing to
-    /// retry leaves the message beside an idle agent until the reader happens
-    /// to start another turn.
-    ///
-    /// Consecutive attempts are spaced by the harness's verification bound —
-    /// a failure is not reported until it expires — so there is no interval in
-    /// the consumer to get wrong.
-    func testAFailedAttemptIsTriedAgain() {
+    /// A missing report usually means a slow record, so a second typing would
+    /// hand the agent a second copy.
+    func testAnUnconfirmedMessageIsTypedOnceAndMarked() {
         let inbox = AgentInbox()
         let host = StubAgentInboxHost()
         host.autoReport = false
@@ -201,35 +192,33 @@ final class AgentInboxConsumerTests: XCTestCase {
 
         consumer.wake()
 
-        XCTAssertGreaterThan(host.delivered.count, 1, "it tried again")
-    }
-
-    /// **The regression that mattered.** Retrying is bounded, and the bound is
-    /// what keeps a persistent blocker from being written into forever.
-    ///
-    /// An earlier version retried without a ceiling reachable in practice and
-    /// put three copies of one comment into an open question form. The ceiling
-    /// is what turns "it kept trying" into "it stopped and said so".
-    func testItStopsAtTheAttemptCeiling() {
-        let inbox = AgentInbox()
-        let host = StubAgentInboxHost()
-        host.autoReport = false
-        let consumer = AgentInboxConsumer(inbox: inbox, host: host)
-        inbox.enqueue(entry("message"))
-
-        consumer.wake()
-
-        XCTAssertEqual(
-            host.delivered.count, AgentInboxConsumer.attemptCeiling,
-            "tried to the ceiling and no further")
+        XCTAssertEqual(host.delivered.count, 1, "typed once")
         XCTAssertEqual(inbox.entries.first?.state, .stalled)
         XCTAssertFalse(consumer.isDelivering)
 
         consumer.wake()
 
-        XCTAssertEqual(
-            host.delivered.count, AgentInboxConsumer.attemptCeiling,
-            "and a later wake does not restart it")
+        XCTAssertEqual(host.delivered.count, 1, "no later wake types it again")
+    }
+
+    /// Nothing written is not an attempt: the message is still owed.
+    func testAMessageThatWasNeverTypedKeepsItsPlace() {
+        let inbox = AgentInbox()
+        let host = StubAgentInboxHost()
+        host.types = false
+        let consumer = AgentInboxConsumer(inbox: inbox, host: host)
+        inbox.enqueue(entry("message"))
+
+        consumer.wake()
+        host.report(false)
+
+        XCTAssertEqual(host.delivered.count, 1, "not handed straight back")
+        XCTAssertEqual(inbox.entries.first?.state, .ready)
+        XCTAssertEqual(inbox.entries.first?.attempts, 0)
+
+        consumer.wake()
+
+        XCTAssertEqual(host.delivered.count, 2, "the next wake hands it out")
     }
 
     /// A stalled entry must not block the queue behind it — the failure that

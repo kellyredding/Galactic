@@ -563,11 +563,7 @@ private struct AgentInboxRow: View {
         case .paused:
             tag("paused", tint: .secondary)
         case .stalled:
-            // The attempt count is the whole story of this row, so it is on the
-            // badge rather than hidden behind a tooltip: a reader deciding what
-            // to do about a stalled message needs to know it was tried, and how
-            // often, before they decide to send it again by hand.
-            tag("unconfirmed ×\(entry.attempts)", tint: .orange)
+            tag("unconfirmed", tint: .orange)
         }
     }
 

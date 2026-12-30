@@ -144,6 +144,39 @@ final class AgentInboxManualSendTests: XCTestCase {
         XCTAssertEqual(inbox.entries, before)
     }
 
+    /// Typed by hand and unconfirmed is still typed: left ready, or resumed
+    /// from a pause, the drain would type it a second time.
+    func testAnUnconfirmedManualSendIsNotTypedAgainByTheDrain() {
+        for state in [AgentInboxEntry.State.ready, .paused] {
+            let inbox = AgentInbox()
+            let host = StubAgentInboxHost()
+            host.autoReport = false
+            let consumer = AgentInboxConsumer(inbox: inbox, host: host)
+            inbox.enqueue(entry("message", state: state))
+            let id = inbox.entries[0].id
+
+            consumer.sendNow(id: id) { _ in }
+
+            XCTAssertEqual(inbox.entries.first?.state, .stalled, "\(state)")
+            consumer.wake()
+            XCTAssertEqual(host.delivered.count, 1, "\(state)")
+        }
+    }
+
+    func testAManualSendThatWroteNothingLeavesTheEntryInLine() {
+        let inbox = AgentInbox()
+        let host = StubAgentInboxHost()
+        host.autoReport = false
+        host.types = false
+        let consumer = AgentInboxConsumer(inbox: inbox, host: host)
+        inbox.enqueue(entry("message", state: .paused))
+        let before = inbox.entries
+
+        consumer.sendNow(id: before[0].id) { _ in }
+
+        XCTAssertEqual(inbox.entries, before)
+    }
+
     func testASuccessfulManualSendRetiresAStalledEntry() {
         let inbox = AgentInbox()
         let host = StubAgentInboxHost()

@@ -1,8 +1,9 @@
 import Foundation
 
 /// Whether Claude Code has written a prompt into its session transcript since
-/// this receipt was taken. Measured at 0.1–0.2s after the submit, queued
-/// prompts included, however late its UserPromptSubmit hook runs.
+/// this receipt was taken. Usually 0.1–0.2s after the submit, however late its
+/// hook runs; a loaded machine, or a prompt queued without its text, takes much
+/// longer.
 public final class ClaudeTranscriptReceipt {
     private let find: () -> URL?
     private var transcript: URL?
@@ -40,8 +41,12 @@ public final class ClaudeTranscriptReceipt {
         self.commandName = trimmed.hasPrefix("/")
             ? trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init)
             : nil
-        // Everything already written predates the prompt. A transcript that
-        // does not exist yet has nothing in it to skip.
+        skipWritten()
+    }
+
+    /// Everything already written predates the prompt; called again as it's
+    /// typed. A transcript that does not exist yet has nothing in it to skip.
+    func skipWritten() {
         if let existing = find(),
             let size = (try? FileManager.default.attributesOfItem(
                 atPath: existing.path)[.size] as? NSNumber)?.uint64Value
@@ -73,9 +78,12 @@ public final class ClaudeTranscriptReceipt {
         offset += UInt64(fresh.count)
         partial.append(fresh)
 
-        while let newline = partial.firstIndex(of: 0x0A) {
-            let line = partial[partial.startIndex..<newline]
-            partial.removeSubrange(partial.startIndex...newline)
+        // Walked by index and dropped once: a late look can span a long turn.
+        var start = partial.startIndex
+        defer { partial.removeSubrange(partial.startIndex..<start) }
+        while let newline = partial[start...].firstIndex(of: 0x0A) {
+            let line = partial[start..<newline]
+            start = newline + 1
             if let text = Self.promptText(inRecord: Data(line)), matches(text) {
                 arrived = true
                 receivedText = text
@@ -131,9 +139,18 @@ public final class ClaudeTranscriptReceipt {
         return text.hasPrefix(firstLine)
     }
 
+    /// Whether a record of `later`, typed after this, could be taken for it.
+    func couldClaim(_ later: String) -> Bool {
+        if matches(later) { return true }
+        guard let commandName else { return false }
+        return later.split(whereSeparator: \.isWhitespace).first
+            .map(String.init) == commandName
+    }
+
     /// The prompt a transcript record carries, or nil when it carries none: a
-    /// user prompt, or a prompt queued while a turn was running. Tool results
-    /// and every other record type are not prompts.
+    /// user prompt, or one queued while a turn was running, as it's queued and
+    /// again as it's taken. Tool results and every other record type are not
+    /// prompts.
     static func promptText(inRecord line: Data) -> String? {
         guard
             let object = try? JSONSerialization.jsonObject(with: line),
@@ -146,16 +163,27 @@ public final class ClaudeTranscriptReceipt {
             guard record["operation"] as? String == "enqueue" else { return nil }
             return record["content"] as? String
         case "user":
-            let content = (record["message"] as? [String: Any])?["content"]
-            if let text = content as? String { return text }
-            guard let blocks = content as? [[String: Any]],
-                !blocks.contains(where: { $0["type"] as? String == "tool_result" })
-            else { return nil }
-            let texts = blocks.compactMap { $0["text"] as? String }
-            return texts.isEmpty ? nil : texts.joined(separator: "\n")
+            return text(of: (record["message"] as? [String: Any])?["content"])
+        case "attachment":
+            // Taken into a running turn: one record for each queued prompt.
+            let attached = record["attachment"] as? [String: Any]
+            guard attached?["type"] as? String == "queued_command" else {
+                return nil
+            }
+            return text(of: attached?["prompt"])
         default:
             return nil
         }
+    }
+
+    /// A string, or the text of a list of blocks; nil for a tool's result.
+    private static func text(of content: Any?) -> String? {
+        if let text = content as? String { return text }
+        guard let blocks = content as? [[String: Any]],
+            !blocks.contains(where: { $0["type"] as? String == "tool_result" })
+        else { return nil }
+        let texts = blocks.compactMap { $0["text"] as? String }
+        return texts.isEmpty ? nil : texts.joined(separator: "\n")
     }
 
     private static func firstLine(of text: String) -> String {

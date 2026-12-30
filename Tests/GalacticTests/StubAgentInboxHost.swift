@@ -35,6 +35,11 @@ final class StubAgentInboxHost: AgentInboxHost {
     /// Every release asked for, by its `force` flag.
     private(set) var releaseRequests: [Bool] = []
 
+    /// What `wasTyped` answers: false for a delivery that wrote nothing.
+    var types = true
+
+    func wasTyped(_ unit: AgentInboxUnit) -> Bool { types }
+
     func releaseBlock(force: Bool, completion: @escaping (Bool) -> Void) {
         releaseRequests.append(force)
         let released = force ? releasesForced : releasesUnforced

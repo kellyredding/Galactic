@@ -36,8 +36,7 @@ public struct AgentInboxEntry: Identifiable, Equatable {
         /// queue is not the same gesture as pausing the queue.
         case paused
 
-        /// Attempted to the ceiling without an acceptance report, and left
-        /// alone.
+        /// Typed once without an acceptance report, and left alone.
         ///
         /// Not a barrier either, and for a sharper reason than pausing: the
         /// failure that produces this state is a missed *report*, not a proven

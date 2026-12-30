@@ -7,8 +7,9 @@ import XCTest
 ///
 /// The record shapes below were captured from Claude Code 2.1.296: a prompt is
 /// a `user` record, a prompt typed mid-turn is first a `queue-operation`
-/// enqueue, a slash command is filed under its command name, and a long typed
-/// prompt is wrapped in `<pasted_content>`.
+/// enqueue and then, folded into that turn, a `queued_command` attachment, a
+/// slash command is filed under its command name, and a long typed prompt is
+/// wrapped in `<pasted_content>`.
 final class ClaudeTranscriptReceiptTests: XCTestCase {
 
     private var directory: URL!
@@ -202,6 +203,57 @@ final class ClaudeTranscriptReceiptTests: XCTestCase {
         let receipt = receipt(for: "   ")
         append(userRecord(""))
         XCTAssertFalse(receipt.hasArrived())
+    }
+
+    // MARK: - Queued, then taken
+
+    private func queuedCommandRecord(_ prompt: Any) -> String {
+        json([
+            "type": "attachment",
+            "attachment": ["type": "queued_command", "prompt": prompt],
+        ])
+    }
+
+    /// Queued without its text, it shows only once it's taken.
+    func testATextlessEnqueueDoesNotCount() {
+        let receipt = receipt(for: "read message 41 ")
+        append(json(["type": "queue-operation", "operation": "enqueue"]))
+        XCTAssertFalse(receipt.hasArrived())
+
+        append(queuedCommandRecord("read message 41"))
+        XCTAssertTrue(receipt.hasArrived())
+        XCTAssertEqual(receipt.receivedText, "read message 41")
+    }
+
+    func testAQueuedPromptTakenAsTextBlocksArrives() {
+        let receipt = receipt(for: "hello there ")
+        append(queuedCommandRecord([["type": "text", "text": "hello there"]]))
+        XCTAssertTrue(receipt.hasArrived())
+    }
+
+    func testAnotherKindOfAttachmentDoesNotCount() {
+        let receipt = receipt(for: "hello ")
+        append(json([
+            "type": "attachment",
+            "attachment": ["type": "hook_success", "prompt": "hello"],
+        ]))
+        XCTAssertFalse(receipt.hasArrived())
+    }
+
+    /// Claude Code writes a record for each, so one that isn't first is found.
+    func testSeveralQueuedPromptsTakenAtOnceAreEachFound() {
+        let folded = (41...43).map { receipt(for: "read message \($0). ") }
+        let started = (44...45).map { receipt(for: "read message \($0). ") }
+
+        for number in 41...43 {
+            append(queuedCommandRecord("read message \(number)."))
+        }
+        for number in 44...45 {
+            append(userRecord("read message \(number)."))
+        }
+
+        XCTAssertEqual(folded.map { $0.hasArrived() }, [true, true, true])
+        XCTAssertEqual(started.map { $0.hasArrived() }, [true, true])
     }
 
     // MARK: - Finding the transcript

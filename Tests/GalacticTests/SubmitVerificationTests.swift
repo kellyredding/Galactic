@@ -16,11 +16,22 @@ final class SubmitVerificationTests: XCTestCase {
     private final class Agent {
         var accepted = false
         var alive = true
+        var turnRunning = false
 
+        // Held strongly: a case's watch can outlive it, into the next one.
         var verification: SubmitVerification {
             SubmitVerification(
-                isAccepted: { [unowned self] in self.accepted },
-                isAlive: { [unowned self] in self.alive }
+                isAccepted: { self.accepted },
+                isAlive: { self.alive }
+            )
+        }
+
+        /// A host that says not to press while a turn is running.
+        var holdingVerification: SubmitVerification {
+            SubmitVerification(
+                isAccepted: { self.accepted },
+                isAlive: { self.alive },
+                mayPress: { !self.turnRunning }
             )
         }
     }
@@ -154,6 +165,7 @@ final class SubmitVerificationTests: XCTestCase {
                 harness: quick,
                 verification: agent.verification,
                 retry: .reportOnly,
+                watchRounds: 1,
                 outcome: { reported = $0 }
             )
         }
@@ -209,6 +221,75 @@ final class SubmitVerificationTests: XCTestCase {
             backend.bytesWritten.isEmpty,
             "a harness that allows no retries must not get one anyway"
         )
+    }
+
+    // MARK: - A press held while a turn runs
+
+    /// Watches a just-typed prompt to its verdict, at the default ladder of two
+    /// presses and three rounds.
+    private func watch(
+        _ agent: Agent, pacing: TimeInterval? = nil, whileWaiting: () -> Void
+    ) -> (backend: StubBackend, outcome: SubmitOutcome?, after: TimeInterval) {
+        let quick = StubHarness.quick()
+        quick.bytes = [0x0D]
+        if let pacing { quick.pacing = pacing }
+        let backend = StubBackend()
+        let started = Date()
+        var result: SubmitOutcome?
+        var after: TimeInterval = 0
+        let done = expectation(description: "reported")
+        backend.verifySubmission(
+            harness: quick,
+            verification: agent.holdingVerification,
+            outcome: {
+                result = $0
+                after = Date().timeIntervalSince(started)
+                done.fulfill()
+            })
+        whileWaiting()
+        wait(for: [done], timeout: 15)
+        return (backend, result, after)
+    }
+
+    private func later(_ seconds: TimeInterval, _ act: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: act)
+    }
+
+    /// The turn starts in the pause before the first extra press: the check is
+    /// read as the press goes out, not when it was decided on.
+    func testATurnStartingAfterTypingGetsNoExtraPress() {
+        let agent = Agent()
+        // Decided on at about 0.2s, pressed half a second after that.
+        let watched = watch(agent, pacing: 0.5) {
+            later(0.5) { agent.turnRunning = true }
+        }
+        XCTAssertEqual(watched.backend.bytesWritten, [])
+    }
+
+    /// 0.2s, two presses of 0.3s each, then two more rounds of three.
+    func testWithPressesHeldTheMarkStillComesAtTheFullTotal() {
+        let agent = Agent()
+        agent.turnRunning = true
+        let watched = watch(agent) {}
+        XCTAssertEqual(watched.outcome, .unconfirmed)
+        XCTAssertGreaterThanOrEqual(watched.after, 2.6)
+        XCTAssertLessThan(watched.after, 4.6)
+    }
+
+    func testASignWhilePressesAreHeldIsAccepted() {
+        let agent = Agent()
+        agent.turnRunning = true
+        let watched = watch(agent) {
+            later(1.5) { agent.accepted = true }
+        }
+        XCTAssertEqual(watched.outcome, .accepted)
+        XCTAssertEqual(watched.backend.bytesWritten, [])
+    }
+
+    func testWithNoTurnRunningSubmitIsPressedAsBefore() {
+        let watched = watch(Agent()) {}
+        XCTAssertEqual(watched.backend.bytesWritten, [[0x0D], [0x0D]])
+        XCTAssertEqual(watched.outcome, .unconfirmed)
     }
 
     /// A dead session is not something to keep typing into.

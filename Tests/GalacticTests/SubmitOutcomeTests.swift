@@ -134,11 +134,36 @@ final class SubmitOutcomeTests: XCTestCase {
             backend.verifySubmission(
                 harness: quick,
                 verification: agent.verification,
-                retry: .reportOnly,
+                retry: .reportOnly, watchRounds: 1,
                 outcome: { reported.append($0) })
         }
 
         XCTAssertEqual(reported, [.unconfirmed])
+    }
+
+    /// An inbox send that presses nothing is given its three windows too.
+    func testAReportOnlySendIsWatchedForThreeRoundsByDefault() {
+        let quick = StubHarness.quick()
+        let backend = StubBackend()
+        let agent = Agent()
+        let started = Date()
+        var after: TimeInterval?
+        let done = expectation(description: "reported")
+
+        backend.verifySubmission(
+            harness: quick,
+            verification: agent.verification,
+            retry: .reportOnly,
+            outcome: { result in
+                XCTAssertEqual(result, .unconfirmed)
+                after = Date().timeIntervalSince(started)
+                done.fulfill()
+            })
+        wait(for: [done], timeout: 5)
+
+        let round = quick.inputPacingDelay + quick.verifyTimeout
+        XCTAssertGreaterThanOrEqual(
+            after ?? 0, quick.verifyTimeout + 2 * round)
     }
 
     /// `.resubmit` reports only once its retries are spent — the caller wants the
@@ -151,7 +176,7 @@ final class SubmitOutcomeTests: XCTestCase {
             backend.verifySubmission(
                 harness: quick,
                 verification: agent.verification,
-                retry: .resubmit,
+                retry: .resubmit, watchRounds: 1,
                 outcome: { reported.append($0) })
         }
 

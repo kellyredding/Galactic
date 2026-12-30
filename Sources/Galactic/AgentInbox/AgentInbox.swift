@@ -73,12 +73,9 @@ public final class AgentInbox: ObservableObject {
 
     /// The unit did not report acceptance.
     ///
-    /// Entries stay and their attempt count rises; past the ceiling they go
-    /// `.stalled` rather than being handed out again. The ceiling is the point:
-    /// the failure being counted here is a missing *report*, which is
-    /// indistinguishable from a message that arrived and was never confirmed,
-    /// so an unbounded retry would send the agent the same thing repeatedly and
-    /// call it recovery.
+    /// Entries stay and their attempt count rises; at the ceiling they go
+    /// `.stalled`. What's counted is a missing *report*, which looks the same
+    /// as a message that arrived and was never confirmed.
     public func recordAttemptFailure(_ unit: AgentInboxUnit, ceiling: Int) {
         let attempted = Set(unit.entryIDs)
         for index in entries.indices where attempted.contains(entries[index].id)

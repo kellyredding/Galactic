@@ -204,8 +204,15 @@ if let snapshot = backend.captureScrollbackSnapshot() {
   submit key pressed again. A retry never writes the text a second
   time. Both are values, so declining either is explicit.
 - `ClaudeTranscriptReceipt` — a Claude Code acceptance signal read
-  from the session transcript, which shows a prompt within a fraction
-  of a second however late the agent's hooks run.
+  from the session transcript, which usually shows a prompt within a
+  fraction of a second however late the agent's hooks run.
+- `AgentInboxReceipts` — keeps the receipt of each inbox message a host
+  typed and hasn't seen taken, so one whose record comes late can still
+  be retired. Only a record with the message's text counts. Typing
+  something whose record could pass for an earlier message's ends the
+  look for that one, which keeps its mark. An inbox never types a
+  message again by itself: it watches as long as three typings once
+  took, then marks it.
 - `ClaudeKeybindingsWriter` — reconciles a host's configured
   keystrokes with Claude Code's own keybindings file.
 

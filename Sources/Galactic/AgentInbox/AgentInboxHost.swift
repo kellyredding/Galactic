@@ -59,9 +59,9 @@ public protocol AgentInboxHost: AnyObject {
     ///
     /// `accepted` reports what the host observed, not what it hopes: false
     /// means no acceptance was reported inside the host's own window, which is
-    /// not the same as the message being lost. The queue treats it as a failed
-    /// attempt and counts it, and the attempt ceiling is what keeps that
-    /// ambiguity from turning into repeated delivery.
+    /// not the same as the message being lost. The queue marks it unconfirmed
+    /// and never types it again by itself, so make that window a long one:
+    /// `deliverPrompt`'s default is.
     ///
     /// Call `accepted` exactly once. A host that never calls it leaves the
     /// consumer holding the queue.
@@ -69,6 +69,17 @@ public protocol AgentInboxHost: AnyObject {
         _ unit: AgentInboxUnit,
         accepted: @escaping (Bool) -> Void
     )
+
+    /// Whether the unit just reported as not accepted was typed at all. Answer
+    /// false only when nothing was written: it then keeps its place in line.
+    func wasTyped(_ unit: AgentInboxUnit) -> Bool
+
+    /// Whether the agent has since shown it took this entry, left unconfirmed.
+    /// `AgentInboxReceipts` answers it for Claude Code.
+    func hasSinceArrived(_ entryID: UUID) -> Bool
+
+    /// These entries have left the inbox as delivered.
+    func didDeliver(_ entryIDs: [UUID])
 
     /// Whether the reader can release what is blocking sends: a readiness
     /// signal the host believes was lost. False for blocks only time ends.
@@ -84,6 +95,12 @@ extension AgentInboxHost {
     public var sendBlockReason: String? { nil }
 
     public var manualSendRefusal: String? { nil }
+
+    public func wasTyped(_ unit: AgentInboxUnit) -> Bool { true }
+
+    public func hasSinceArrived(_ entryID: UUID) -> Bool { false }
+
+    public func didDeliver(_ entryIDs: [UUID]) {}
 
     public var canReleaseBlock: Bool { false }
 

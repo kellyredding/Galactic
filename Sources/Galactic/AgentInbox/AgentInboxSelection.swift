@@ -85,9 +85,7 @@ public enum AgentInboxSelection {
     /// only way out this is, and a paused one, where the click is a plain
     /// override. Re-arming either to `.ready` first would hand it back to the
     /// drain loop as well, which is the opposite of what a one-off gesture
-    /// means: a stalled row would resume being retried automatically, and a
-    /// failed manual send would leave it counting toward a ceiling it had
-    /// already reached.
+    /// means: a stalled row would be typed again by itself.
     public static func unit(
         for id: UUID,
         in entries: [AgentInboxEntry]
