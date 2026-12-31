@@ -155,6 +155,10 @@ final class OpenableAddressTests: XCTestCase {
             Case("a refused link in a list, beside a live one",
                  "- [x](\(file))\n- [y](https://example.com/a)",
                  "•\tx (\(file))\n•\ty", [Link("y", "https://example.com/a")]),
+            Case("a refused address keeps its capitals", "[x](OtherApp://Open)",
+                 "x (OtherApp://Open)"),
+            Case("a refused address is drawn without decoding it",
+                 "[x](mailto:a%40example.com)", "x (mailto:a%40example.com)"),
 
             Case("an image isn't a link to its file",
                  "![alt](https://example.com/a.png)", "alt"),
@@ -165,6 +169,12 @@ final class OpenableAddressTests: XCTestCase {
                  "alt (\(file))"),
             Case("a refused link around an image with no alt text",
                  "[![](a.png)](\(file))", file),
+            Case("a web address in a picture's alt text is linked",
+                 "![see https://example.com](file:///a.png)",
+                 "see https://example.com",
+                 [Link("https://example.com", "https://example.com")]),
+            Case("a picture with no alt text draws nothing",
+                 "before ![](https://a.example/a.png) after", "before  after"),
         ])
     }
 
