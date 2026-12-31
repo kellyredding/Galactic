@@ -152,11 +152,10 @@ final class MarkdownAutolinkTests: XCTestCase {
         )
     }
 
-    /// The case where skipping a link's label actually decides the outcome.
-    /// Everywhere else `visitLink` overwrites the label anyway; with an empty
-    /// destination there is nothing to overwrite it with, and a label that
-    /// happens to read like a URL must not become a link to itself — the
-    /// author said this text goes nowhere.
+    /// A live destination overwrites whatever the label links to. An empty one
+    /// doesn't, and neither does a refused one, yet a label that happens to
+    /// read like a URL must not become a link to itself. Here the destination
+    /// is empty: the author said this text goes nowhere.
     func testAnEmptyDestinationLinksNothing() {
         XCTAssertEqual(links(rendering: "[https://shown.example]()"), [])
     }
@@ -174,6 +173,12 @@ final class MarkdownAutolinkTests: XCTestCase {
     func testLinkingDoesNotMoveAnyCharacters() {
         let source = "Ticket at https://example.com/1. Thanks!"
         XCTAssertEqual(MarkdownAttributedText.attributed(source).string, source)
+    }
+
+    /// Only a lowercase scheme marks a bare address.
+    func testABareAddressNeedsALowercaseScheme() {
+        XCTAssertEqual(addresses(in: "HTTPS://example.com"), [])
+        XCTAssertEqual(links(rendering: "see HTTPS://example.com"), [])
     }
 
     // MARK: - Helpers

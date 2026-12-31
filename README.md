@@ -393,6 +393,14 @@ two parsers disagree quietly about nested lists and task items and
 the same document then reads differently depending on which
 surface shows it.
 
+### Links
+
+- `OpenableAddress` — whether an address may be opened: `http` and
+  `https` with a host, and `mailto` with an address. Takes the
+  address as text and returns the URL to open, or nil. It is also
+  what decides which links `MarkdownAttributedText` makes live; any
+  other is drawn as text, with its address.
+
 ### Configuration
 
 - `GalacticConfiguration` — protocol the host's settings type

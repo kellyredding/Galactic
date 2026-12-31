@@ -209,7 +209,8 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
 
     // MARK: - Inlines
 
-    /// Plain text, with any bare URL in it linked.
+    /// Plain text, with any bare URL in it that `OpenableAddress` allows
+    /// linked.
     ///
     /// The autolink lands here rather than in `MarkdownDocument`, which would
     /// reach the HTML emitter too and so change what a reader shows — a
@@ -219,15 +220,13 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     mutating func visitText(_ text: Markdown.Text) -> NSAttributedString {
         let plain = inline(text.string, font: bodyFont)
         // A link's own label is already inside a link, so autolinking it would
-        // nest one address in another. Usually invisible here, because
-        // `visitLink` overwrites the whole label with the authored
-        // destination — but not when there is no authored destination to
-        // overwrite it with. `[https://shown.example]()` says explicitly that
-        // this text goes nowhere, and without this guard it would go to
-        // itself.
+        // nest one address in another. `visitLink` decides what a label links
+        // to: its live destination, or nothing.
         guard !isInsideLink(text) else { return plain }
 
-        let spans = MarkdownAutolink.spans(in: text.string)
+        let spans = MarkdownAutolink.spans(in: text.string).filter {
+            OpenableAddress.url(String(text.string[$0.range])) != nil
+        }
         guard !spans.isEmpty else { return plain }
 
         let out = NSMutableAttributedString(attributedString: plain)
@@ -274,18 +273,29 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         )
     }
 
+    /// Live where `OpenableAddress` allows the destination. Otherwise plain
+    /// text: the label, then the address in parentheses, or the address alone
+    /// where there is no label or the label is the address. With no address,
+    /// the label alone.
     mutating func visitLink(_ link: Link) -> NSAttributedString {
         let text = NSMutableAttributedString(
             attributedString: joinChildren(of: link)
         )
+        // A `<...>` address in the label parses as a link of its own.
+        text.removeAttribute(.link, range: text.whole)
+        guard let destination = link.destination, !destination.isEmpty else {
+            return text
+        }
         // The URL is attached and left unstyled. A text view styles `.link`
         // runs through `linkTextAttributes`, so colouring here would fight
         // whatever the host has chosen.
-        if let destination = link.destination,
-           let url = URL(string: destination)
-        {
+        if let url = OpenableAddress.url(destination) {
             text.addAttribute(.link, value: url, range: text.whole)
+            return text
         }
+        if text.string == destination { return text }
+        if text.length == 0 { return inline(destination, font: bodyFont) }
+        text.append(inline(" (\(destination))", font: bodyFont))
         return text
     }
 

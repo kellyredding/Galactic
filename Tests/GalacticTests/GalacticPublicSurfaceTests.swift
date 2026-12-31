@@ -368,6 +368,18 @@ final class GalacticPublicSurfaceTests: XCTestCase {
         )
     }
 
+    // MARK: - Opening an address
+
+    /// A host asks before it opens an address of its own, and opens what it
+    /// gets back.
+    func testAHostAsksWhetherAnAddressMayBeOpened() {
+        XCTAssertEqual(
+            OpenableAddress.url("HTTPS://example.com")?.absoluteString,
+            "https://example.com"
+        )
+        XCTAssertNil(OpenableAddress.url("file:///nowhere/at/all.txt"))
+    }
+
     // MARK: - Reading files from disk
 
     /// What a host builds a Files surface from: a file it can load, notes it can

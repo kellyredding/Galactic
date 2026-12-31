@@ -1,0 +1,282 @@
+import AppKit
+import Foundation
+import XCTest
+@testable import Galactic
+
+/// Which addresses may be opened, and how the attributed emitter draws a link
+/// to one that may and one that may not.
+///
+/// The first table asks the function. The rest render markdown, so the
+/// addresses reach it the way the parse gives them.
+final class OpenableAddressTests: XCTestCase {
+
+    // MARK: - The function
+
+    func testAnswersEachAddress() {
+        let live: [(String, String)] = [
+            ("http://example.com/a", "http://example.com/a"),
+            ("HTTPS://example.com/A", "https://example.com/A"),
+            ("https://example.com:8443/a?b=1#c", "https://example.com:8443/a?b=1#c"),
+            ("https://example.com/?a=1&b=2", "https://example.com/?a=1&b=2"),
+            ("https://example.com/a_b", "https://example.com/a_b"),
+            ("https://example.com/a%20b", "https://example.com/a%20b"),
+            ("https://user@example.com/a", "https://user@example.com/a"),
+            ("https://other.example", "https://other.example"),
+            ("mailto:a@example.com", "mailto:a@example.com"),
+            ("MailTo:a@example.com", "mailto:a@example.com"),
+            ("mailto:a@example.com?subject=s&body=b&cc=c@example.com",
+             "mailto:a@example.com?subject=s&body=b&cc=c@example.com"),
+            ("mailto:a@example.com?x-field=1", "mailto:a@example.com?x-field=1"),
+            ("mailto:a%2Btag@example.com", "mailto:a%2Btag@example.com"),
+            ("mailto:a@b.example,c@d.example", "mailto:a@b.example,c@d.example"),
+            ("http://[::1]:8080/p", "http://[::1]:8080/p"),
+            ("https://münchen.example/", "https://xn--mnchen-3ya.example/"),
+        ]
+        for (address, url) in live {
+            XCTAssertEqual(
+                OpenableAddress.url(address)?.absoluteString, url, address
+            )
+        }
+
+        let refused = [
+            "https:foo",
+            "https:///example.com/a",
+            "https://:80/a",
+            "https://user@/a",
+            "mailto:",
+            "mailto:?subject=s",
+            "mailto:?cc=a@example.com",
+            "mailto:@example.com",
+            "mailto:someone@",
+            "mailto:a%40example.com",
+            "tel:+1-555-555-0100",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "%68ttps://example.com/a",
+            "file:///nowhere/at/all.txt",
+            "otherapp://open",
+            "intent://example.com#Intent;end",
+            "data:text/html,hello",
+            "ssh://host.example",
+            #"https:\\a.example"#,
+            "example.com/a",
+            "../a/b.md",
+            "#part",
+            "//example.com/a",
+            "",
+        ]
+        for address in refused {
+            XCTAssertNil(OpenableAddress.url(address), address)
+        }
+    }
+
+    func testAControlCharacterAnywhereIsRefused() {
+        for address in [
+            "\u{1}https://example.com",
+            "ht\ttps://example.com",
+            "https://exam\nple.com",
+            "https://example.com/a\u{7F}",
+            "https://example.com/a\u{85}",
+            "mailto:a@example.com\r",
+        ] {
+            XCTAssertNil(OpenableAddress.url(address), address.debugDescription)
+        }
+    }
+
+    /// Taking off `<` `>` and trimming are the parse's work, done before an
+    /// address arrives here.
+    func testTakesTheAddressAsGiven() {
+        for address in [
+            " https://example.com",
+            "https://example.com ",
+            "<https://example.com>",
+        ] {
+            XCTAssertNil(OpenableAddress.url(address), address)
+        }
+    }
+
+    // MARK: - Drawing
+
+    /// What parsing and drawing add to the function's answers.
+    func testDrawsEachLink() {
+        let file = "file:///nowhere/at/all.txt"
+        assertRenders([
+            Case("a live link's scheme is put in lowercase", "[x](HTTPS://example.com/A)",
+                 "x", [Link("x", "https://example.com/A")]),
+            Case("an entity in a web address is decoded",
+                 "[x](https://example.com/?a=1&amp;b=2)",
+                 "x", [Link("x", "https://example.com/?a=1&b=2")]),
+            Case("a backslash escape in a web address is decoded",
+                 "[x](https://example.com/a\\_b)",
+                 "x", [Link("x", "https://example.com/a_b")]),
+            Case("a scheme spelt with an entity is judged by what it decodes to, live",
+                 "[x](&#104;ttps://example.com/a)",
+                 "x", [Link("x", "https://example.com/a")]),
+            Case("a destination in angle brackets", "[x](<https://example.com/a>)",
+                 "x", [Link("x", "https://example.com/a")]),
+            Case("a user name before a host is live",
+                 "[x](https://user@example.com/a)",
+                 "x", [Link("x", "https://user@example.com/a")]),
+            Case("a live link whose label is another address keeps its label",
+                 "[https://shown.example](https://real.example)",
+                 "https://shown.example",
+                 [Link("https://shown.example", "https://real.example")]),
+            Case("a web address in angle brackets, in capitals",
+                 "<HTTPS://example.com/a>",
+                 "HTTPS://example.com/a",
+                 [Link("HTTPS://example.com/a", "https://example.com/a")]),
+            Case("an email address in angle brackets is live", "Ask <a@example.com> now",
+                 "Ask a@example.com now",
+                 [Link("a@example.com", "mailto:a@example.com")]),
+
+            Case("a scheme spelt with an entity is judged by what it decodes to, refused",
+                 "[x](&#106;avascript:alert(1))", "x (javascript:alert(1))"),
+            Case("another app's address is refused", "[x](otherapp://open)",
+                 "x (otherapp://open)"),
+            Case("a reference link to a file is refused", "[x][r]\n\n[r]: file:///a",
+                 "x (file:///a)"),
+            Case("another app's address in angle brackets is its address alone",
+                 "join <ssh://host.example> now", "join ssh://host.example now"),
+            Case("a label that is the address in angle brackets",
+                 "[<ssh://host.example>](ssh://host.example)",
+                 "ssh://host.example"),
+            Case("a label that is a web address in angle brackets",
+                 "[<https://example.com>](ssh://host.example)",
+                 "https://example.com (ssh://host.example)"),
+            Case("a refused link with a styled web address as its label",
+                 "[**https://a.example**](ssh://b.example)",
+                 "https://a.example (ssh://b.example)"),
+            Case("no address, a label in angle brackets", "[<https://shown.example>]()",
+                 "https://shown.example"),
+            Case("no address, angle brackets inside the label",
+                 "[a <https://shown.example> b]()", "a https://shown.example b"),
+            Case("a refused link's title isn't drawn", "[x](\(file) \"title\")",
+                 "x (\(file))"),
+            Case("a refused link in a list, beside a live one",
+                 "- [x](\(file))\n- [y](https://example.com/a)",
+                 "•\tx (\(file))\n•\ty", [Link("y", "https://example.com/a")]),
+
+            Case("an image isn't a link to its file",
+                 "![alt](https://example.com/a.png)", "alt"),
+            Case("a live link around an image is the alt text, linked",
+                 "[![alt](a.png)](https://example.com/a)",
+                 "alt", [Link("alt", "https://example.com/a")]),
+            Case("a refused link around an image", "[![alt](a.png)](\(file))",
+                 "alt (\(file))"),
+            Case("a refused link around an image with no alt text",
+                 "[![](a.png)](\(file))", file),
+        ])
+    }
+
+    /// The parse takes off `<` `>`, then trims, then decodes.
+    func testAnAddressIsTrimmedBeforeItIsDecoded() {
+        assertRenders([
+            Case("spaces inside the angle brackets", "[x](< https://example.com/a >)",
+                 "x", [Link("x", "https://example.com/a")]),
+            Case("a space spelt with an entity", "[x](&#32;https://example.com/a)",
+                 "x ( https://example.com/a)"),
+        ])
+    }
+
+    // MARK: - A refused link
+
+    func testAStyledLabelKeepsItsStylingAndTheAddressIsInTheBodyFont() throws {
+        let body = NSFont.systemFont(ofSize: 13)
+        let rendered = MarkdownAttributedText.attributed(
+            "[**bold** and `code`](ssh://host.example)", bodyFont: body
+        )
+        let ns = rendered.string as NSString
+        func font(at words: String) throws -> NSFont {
+            try XCTUnwrap(rendered.attribute(
+                .font, at: ns.range(of: words).location, effectiveRange: nil
+            ) as? NSFont)
+        }
+
+        XCTAssertTrue(try font(at: "bold").fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertEqual(
+            try font(at: "code"),
+            NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        )
+        var run = NSRange()
+        let address = ns.range(of: " (ssh://host.example)")
+        let drawn = rendered.attribute(
+            .font, at: address.location,
+            longestEffectiveRange: &run, in: address
+        ) as? NSFont
+        XCTAssertEqual(drawn, body)
+        XCTAssertEqual(run, address)
+    }
+
+    func testARefusedAddressIsDrawnAsItIs() {
+        assertRenders([
+            Case("a line break", "[x](java&#10;script:alert(1))",
+                 "x (java\nscript:alert(1))"),
+        ])
+    }
+
+    // MARK: - Bare addresses
+
+    func testABareAddressFollowsTheSameRule() {
+        assertRenders([
+            Case("with a host", "see http://example.com/a",
+                 "see http://example.com/a",
+                 [Link("http://example.com/a", "http://example.com/a")]),
+            Case("no host", "see https:///example.com/a",
+                 "see https:///example.com/a"),
+            Case("only a port", "see https://:80/a", "see https://:80/a"),
+            Case("only a user name", "see https://user@/a", "see https://user@/a"),
+            Case("a control character", "see https://example.com/a\u{1}b",
+                 "see https://example.com/a\u{1}b"),
+        ])
+    }
+
+    // MARK: - Helpers
+
+    private struct Link: Equatable {
+        let text: String
+        let url: String
+
+        init(_ text: String, _ url: String) {
+            self.text = text
+            self.url = url
+        }
+    }
+
+    private struct Case {
+        let name: String
+        let source: String
+        let text: String
+        let links: [Link]
+
+        init(
+            _ name: String, _ source: String, _ text: String,
+            _ links: [Link] = []
+        ) {
+            self.name = name
+            self.source = source
+            self.text = text
+            self.links = links
+        }
+    }
+
+    private func assertRenders(
+        _ cases: [Case], file: StaticString = #filePath, line: UInt = #line
+    ) {
+        for one in cases {
+            let rendered = MarkdownAttributedText.attributed(one.source)
+            var links: [Link] = []
+            rendered.enumerateAttribute(
+                .link,
+                in: NSRange(location: 0, length: rendered.length)
+            ) { value, range, _ in
+                guard let value else { return }
+                links.append(Link(
+                    rendered.attributedSubstring(from: range).string,
+                    (value as? URL)?.absoluteString ?? "\(value)"
+                ))
+            }
+            XCTAssertEqual(rendered.string, one.text, one.name, file: file, line: line)
+            XCTAssertEqual(links, one.links, one.name, file: file, line: line)
+        }
+    }
+}
