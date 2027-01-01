@@ -463,8 +463,8 @@ final class MarkdownAsWrittenTests: XCTestCase {
             Case("split by a paragraph",
                  "1. one\n\nbetween\n\n2. two",
                  "1.\tone\nbetween\n2.\ttwo"),
-            Case("later numbers count on from the first",
-                 "2. a\n2. b", "2.\ta\n3.\tb"),
+            Case("a repeated number past one stays repeated",
+                 "2. a\n2. b", "2.\ta\n2.\tb"),
             Case("nested", "1. a\n\n   7. b", "1.\ta\n7.\tb"),
             Case("a skipped number is counted, not copied",
                  "1. a\n3. b", "1.\ta\n2.\tb"),
@@ -474,6 +474,126 @@ final class MarkdownAsWrittenTests: XCTestCase {
             Case("a bulleted task is its box alone",
                  "- [x] done\n- [ ] next", "☑\tdone\n☐\tnext"),
         ])
+    }
+
+    func testAListThatStartsPastOneKeepsEachNumberAsTyped() {
+        assertRenders([
+            Case("past a gap", "14. Mon\n16. Wed", "14.\tMon\n16.\tWed"),
+            Case("from five", "5. oat\n9. rye", "5.\toat\n9.\trye"),
+            Case("from nothing", "0. oat\n6. rye", "0.\toat\n6.\trye"),
+            Case("with brackets", "7) oat\n9) rye", "7.\toat\n9.\trye"),
+            Case("with tabs", "4.\toat\n9.\trye", "4.\toat\n9.\trye"),
+            Case("with leading zeros",
+                 "007. oat\n009. rye", "007.\toat\n009.\trye"),
+            Case("beside checkboxes",
+                 "8. [x] oat\n2. [ ] rye", "8. ☑\toat\n2. ☐\trye"),
+            Case("in a quote", "> 4. oat\n> 8. rye", "4.\toat\n8.\trye"),
+            Case("in a bulleted item",
+                 "- box\n\n  3. oat\n  9. rye", "•\tbox\n3.\toat\n9.\trye"),
+            Case("in a numbered item",
+                 "6. oat\n\n   3. rye\n   3. bran\n2. corn",
+                 "6.\toat\n3.\trye\n3.\tbran\n2.\tcorn"),
+            Case("around an empty item",
+                 "6. oat\n9.\n12. rye", "6.\toat\n9.\t\n12.\trye"),
+            Case("with Windows line ends",
+                 "4. oat\r\n9. rye", "4.\toat\n9.\trye"),
+            Case("behind a byte order mark",
+                 "\u{FEFF}4. oat\n9. rye", "4.\toat\n9.\trye"),
+        ])
+    }
+
+    func testAListThatStartsAtOneCountsOn() {
+        assertRenders([
+            Case("past a gap", "1. oat\n4. rye", "1.\toat\n2.\trye"),
+            Case("in a quote", "> 1. oat\n> 8. rye", "1.\toat\n2.\trye"),
+        ])
+    }
+
+    // MARK: - Code under a list item
+
+    func testCodeIndentedWithATabKeepsItsLinesAsTyped() {
+        assertRenders([
+            Case("under a bullet and a space",
+                 "- oat\n\t```\n\tcut one\n\tcut two\n\t```",
+                 "•\toat\ncut one\ncut two"),
+            Case("under a checkbox, after a blank line",
+                 "- [x] oat\n\n\t```\n\tcut\n\t```", "☑\toat\ncut"),
+            Case("a deeper indent and a blank line stay",
+                 "+ oat\n\n\t~~~\n\tif rye\n\n\t\tmill\n\t~~~",
+                 "•\toat\nif rye\n\n\tmill"),
+            Case("a fence never closed",
+                 "- oat\n\t```\n\tcut", "•\toat\ncut"),
+            Case("under a bullet and a tab",
+                 "-\toat\n\t```\n\tcut\n\t```", "•\toat\ncut"),
+            Case("under a number and a tab, nested",
+                 "1.\toat\n\t1.\trye\n\t\t```\n\t\tcut\n\t\t```",
+                 "1.\toat\n1.\trye\ncut"),
+            Case("a second paragraph stays one",
+                 "-\toat\n\n\trye", "•\toat\nrye"),
+            Case("no lines between the fences",
+                 "- oat\n\t```\n\t```", "•\toat"),
+            Case("indented code that shows a fence",
+                 "-\toat\n\n\t\t```\n\t\trye", "•\toat\n```\nrye"),
+            Case("a line indented with spaces among them",
+                 "- oat\n\t```\n\tcut\n  end\n\t```", "•\toat\ncut\nend"),
+            // Two columns of the second tab are code, and draw as spaces.
+            Case("indented code with no fence, two tabs in",
+                 "- oat\n\n\t\tcut one\n\t\tcut two",
+                 "•\toat\n  cut one\n  cut two"),
+        ])
+    }
+
+    // MARK: - The word after a fence
+
+    func testAWordAfterAFenceThatIsNoLanguageShowsWithItsLine() {
+        assertRenders([
+            Case("a file and its lines",
+                 "```9:12:lib/oat.rb\nrye\n```", "```9:12:lib/oat.rb\nrye"),
+            Case("a brace", "```{\nrye\n```", "```{\nrye"),
+            Case("a setting", "```n=2\nrye\n```", "```n=2\nrye"),
+            Case("a call", "```peel()\nrye\n```", "```peel()\nrye"),
+            Case("a file name", "```oat.rb\nrye\n```", "```oat.rb\nrye"),
+            Case("two words", "``` swift ui\nrye\n```", "``` swift ui\nrye"),
+            Case("four backticks", "````{r}\nrye\n````", "````{r}\nrye"),
+            Case("tildes never closed", "~~~run me\nrye", "~~~run me\nrye"),
+            Case("backticks never closed", "```n=3\nrye", "```n=3\nrye"),
+            Case("no code under it", "```k=v\n```\n\nrye", "```k=v\nrye"),
+            Case("in a quote", "> ```n=2\n> rye\n> ```", "```n=2\nrye"),
+            Case("on a marker's line",
+                 "- ```n=2\n  rye\n  ```", "•\t```n=2\nrye"),
+        ])
+    }
+
+    func testALanguageAfterAFenceIsNotShown() {
+        assertRenders([
+            Case("letters", "```swift\nlet oat = 1\n```", "let oat = 1"),
+            Case("plus signs", "```c++\nlong oat;\n```", "long oat;"),
+            Case("a hash", "```c#\nvar oat;\n```", "var oat;"),
+            Case("a hyphen", "```objective-c\nid oat;\n```", "id oat;"),
+            Case("an underscore and a digit",
+                 "```shell_2\nls\n```", "ls"),
+            Case("with spaces round it", "``` swift  \noat\n```", "oat"),
+        ])
+    }
+
+    func testAShownFenceLineIsNotInTheCodeFont() {
+        let body = NSFont.systemFont(ofSize: 13)
+        let rendered = MarkdownAttributedText.attributed(
+            "```n=2\nrye\n```", bodyFont: body
+        )
+        XCTAssertEqual(
+            rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+            body
+        )
+        XCTAssertEqual(
+            rendered.attribute(
+                .font, at: rendered.length - 1, effectiveRange: nil
+            ) as? NSFont,
+            NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        )
+        XCTAssertEqual(
+            lineStyles(of: rendered).map(\.firstLineHeadIndent), [0, 16]
+        )
     }
 
     // MARK: - Helpers

@@ -34,7 +34,9 @@ public enum MarkdownAttributedText {
         _ markdown: String,
         bodyFont: NSFont = NSFont.preferredFont(forTextStyle: .body)
     ) -> NSAttributedString {
-        var visitor = MarkdownAttributedVisitor(bodyFont: bodyFont)
+        var visitor = MarkdownAttributedVisitor(
+            source: markdown, bodyFont: bodyFont
+        )
         let out = visitor.visit(MarkdownDocument.parse(markdown))
         return out.length > 0 ? out : plain(markdown, bodyFont: bodyFont)
     }
@@ -60,12 +62,18 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
 
     let bodyFont: NSFont
 
+    /// For what the parse doesn't keep of what was typed.
+    private let lines: [Substring]
+
     /// Where the next list's markers start: inside a list, where its text does.
     /// Held rather than derived, because a list item cannot see its own ancestry.
     private var listIndent: CGFloat = 18
 
-    init(bodyFont: NSFont) {
+    init(source: String, bodyFont: NSFont) {
         self.bodyFont = bodyFont
+        lines = source.split(omittingEmptySubsequences: false) {
+            $0 == "\n" || $0 == "\r\n" || $0 == "\r"
+        }
     }
 
     // MARK: - Blocks
@@ -103,14 +111,70 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         // one, and the join between blocks supplies the separation.
         var code = codeBlock.code
         if code.hasSuffix("\n") { code.removeLast() }
+        if !codeBlock.code.isEmpty {
+            code = withoutFenceIndent(code, of: codeBlock)
+        }
 
-        let text = NSAttributedString(string: code, attributes: [
+        let text = linesStyled(NSAttributedString(string: code, attributes: [
             .font: NSFont.monospacedSystemFont(
                 ofSize: bodyFont.pointSize, weight: .regular
             ),
             .foregroundColor: NSColor.labelColor,
+        ]), spacing: 0, indent: 16)
+
+        // Only a language is left unshown: anything else was there to be read.
+        guard let word = codeBlock.language, !isLanguage(word) else { return text }
+        let fence = typed(from: codeBlock.range?.lowerBound) ?? "```\(word)"
+        return joinBlocks([
+            paragraphStyled(
+                inline(fence.trimmingCharacters(in: .whitespaces), font: bodyFont),
+                style: blockStyle()
+            ),
+            text,
         ])
-        return linesStyled(text, spacing: 0, indent: 16)
+    }
+
+    private func isLanguage(_ word: String) -> Bool {
+        word.allSatisfy { $0.isLetter || $0.isNumber || "+#-_".contains($0) }
+    }
+
+    /// The parser counts a tab before a fence as one column, however much of it
+    /// the list item left, so a space nobody typed can lead each line. A line
+    /// indented as its fence was is exactly what follows that indent.
+    private func withoutFenceIndent(
+        _ code: String, of block: CodeBlock
+    ) -> String {
+        guard let start = block.range?.lowerBound,
+              let fence = typed(from: start),
+              fence.hasPrefix("```") || fence.hasPrefix("~~~"),
+              // An indented block that shows a fence starts at its own first line.
+              !code.hasPrefix(fence)
+        else { return code }
+        let indent = String(
+            decoding: lines[start.line - 1].utf8.prefix(start.column - 1),
+            as: UTF8.self
+        )
+        guard indent.contains("\t") else { return code }
+        return code.split(separator: "\n", omittingEmptySubsequences: false)
+            .enumerated()
+            .map { offset, line in
+                let next = start.line + offset
+                guard next < lines.count, lines[next].hasPrefix(indent) else {
+                    return String(line)
+                }
+                return String(lines[next].dropFirst(indent.count))
+            }
+            .joined(separator: "\n")
+    }
+
+    /// The rest of a line from where a block starts. The parser counts a column
+    /// in UTF-8 bytes.
+    private func typed(from start: SourceLocation?) -> String? {
+        guard let start, lines.indices.contains(start.line - 1) else { return nil }
+        return String(
+            decoding: lines[start.line - 1].utf8.dropFirst(start.column - 1),
+            as: UTF8.self
+        )
     }
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> NSAttributedString {
@@ -130,23 +194,40 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     }
 
     mutating func visitUnorderedList(_ list: UnorderedList) -> NSAttributedString {
-        visitList(list, start: nil)
+        visitList(list, numbers: nil)
     }
 
     mutating func visitOrderedList(_ list: OrderedList) -> NSAttributedString {
-        visitList(list, start: Int(list.startIndex))
+        visitList(list, numbers: numbers(of: list))
     }
 
-    /// `start` is an ordered list's first number, and nil for a bulleted one.
+    /// A list that starts at 1 asks to be counted. Any other start was meant, so
+    /// each number shows as typed, or as counted where it can't be read.
+    private func numbers(of list: OrderedList) -> [String] {
+        list.listItems.enumerated().map { offset, item in
+            let counted = String(Int(list.startIndex) + offset)
+            return list.startIndex == 1 ? counted : typedNumber(of: item) ?? counted
+        }
+    }
+
+    private func typedNumber(of item: ListItem) -> String? {
+        guard let line = typed(from: item.range?.lowerBound) else { return nil }
+        let digits = line.prefix { "0123456789".contains($0) }
+        let mark = line.dropFirst(digits.count).first
+        guard !digits.isEmpty, mark == "." || mark == ")" else { return nil }
+        return String(digits)
+    }
+
+    /// `numbers` is an ordered list's, item by item, and nil for a bulleted one.
     private mutating func visitList(
         _ list: any ListItemContainer & Markup,
-        start: Int?
+        numbers: [String]?
     ) -> NSAttributedString {
         let indent = listIndent
         // A marker wider than its tab stop drops the text two lines, and
         // `boundingRect` then measures short.
         let widest = list.listItems.enumerated().map { offset, item -> CGFloat in
-            let words = marker(for: item, number: start.map { $0 + offset }).dropLast()
+            let words = marker(for: item, number: numbers?[offset]).dropLast()
             return (String(words) as NSString)
                 .size(withAttributes: [.font: bodyFont]).width
         }.max() ?? 0
@@ -165,7 +246,7 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
             ]
 
             let marker = NSAttributedString(
-                string: self.marker(for: item, number: start.map { $0 + offset }),
+                string: self.marker(for: item, number: numbers?[offset]),
                 attributes: [
                     .font: bodyFont,
                     .foregroundColor: NSColor.secondaryLabelColor,
@@ -189,7 +270,7 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
 
     /// A bullet or an ordinal. A task's checkbox takes the bullet's place, and
     /// stands beside an ordinal.
-    private func marker(for item: ListItem, number: Int?) -> String {
+    private func marker(for item: ListItem, number: String?) -> String {
         let box: String
         switch item.checkbox {
         case .checked: box = "☑"
@@ -284,13 +365,19 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         return out
     }
 
+    private func isInsideLink(_ markup: any Markup) -> Bool {
+        isInside(markup) { $0 is Link }
+    }
+
     /// Walked rather than tracked, because emphasis and strong nest in between:
     /// the text of `[**https://example.com**](…)` has a `Strong` for a parent,
     /// not the `Link`.
-    private func isInsideLink(_ markup: any Markup) -> Bool {
+    private func isInside(
+        _ markup: any Markup, _ matches: (any Markup) -> Bool
+    ) -> Bool {
         var ancestor = markup.parent
         while let node = ancestor {
-            if node is Link { return true }
+            if matches(node) { return true }
             ancestor = node.parent
         }
         return false
@@ -336,8 +423,9 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     }
 
     /// Live where `OpenableAddress` allows the destination. Otherwise plain:
-    /// `<address>` as written, else `label (address)`, or one of the two alone
-    /// where the other is missing or the same.
+    /// `<address>` as written, else `label (address)`, or the address alone
+    /// where the label is missing or the same. With no address it is no link,
+    /// and shows as typed.
     mutating func visitLink(_ link: Link) -> NSAttributedString {
         let text = NSMutableAttributedString(
             attributedString: joinChildren(of: link)
@@ -345,13 +433,23 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         // A `<...>` address in the label parses as a link of its own.
         text.removeAttribute(.link, range: text.whole)
         guard let destination = link.destination, !destination.isEmpty else {
+            text.insert(inline("[", font: bodyFont), at: 0)
+            text.append(inline(emptyTail(of: link) ?? "]()", font: bodyFont))
             return text
+        }
+        // In a picture's name, or in brackets that made no link, it isn't live.
+        let isHeld = isInside(link) {
+            $0 is Markdown.Image
+                || ($0 as? Link).map { $0.destination?.isEmpty != false } == true
         }
         // The URL is attached and left unstyled. A text view styles `.link`
         // runs through `linkTextAttributes`, so colouring here would fight
         // whatever the host has chosen.
-        if let url = OpenableAddress.url(destination) {
-            if text.length == 0 { text.append(inline(destination, font: bodyFont)) }
+        if !isHeld, let url = OpenableAddress.url(destination) {
+            if text.string.unicodeScalars.allSatisfy({
+                $0.properties.isWhitespace
+                    || $0.properties.isDefaultIgnorableCodePoint
+            }) { text.setAttributedString(inline(destination, font: bodyFont)) }
             text.addAttribute(.link, value: url, range: text.whole)
             return text
         }
@@ -367,6 +465,39 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         if text.length == 0 { return inline(destination, font: bodyFont) }
         text.append(inline(" (\(destination))", font: bodyFont))
         return text
+    }
+
+    /// What followed the label of a link that gave no address: `]()`, `](<>)`,
+    /// `][name]` or `]`, a title included.
+    private func emptyTail(of link: Link) -> String? {
+        guard let end = link.range?.upperBound,
+              lines.indices.contains(end.line - 1)
+        else { return nil }
+        let line = lines[end.line - 1].utf8
+        var block = link.parent
+        while let node = block, !(node is Paragraph || node is Heading) {
+            block = node.parent
+        }
+        var column = end.column
+        // Past a paragraph's first line, the parser counts as if each line's words
+        // started in the first one's column. A line that leaves out its quote's or
+        // item's mark is the exception: its own leading spaces are counted too.
+        if let first = block?.range?.lowerBound, end.line > first.line {
+            column += line.prefix { " \t>".utf8.contains($0) }.count
+                + 1 - first.column
+        }
+        let label = link.childCount == 0
+            ? link.range.map { $0.lowerBound.column + 1 }
+            : link.child(at: link.childCount - 1)?.range?.upperBound.column
+        guard let label, end.column > label else { return nil }
+        if end.column - label == 1 { return "]" }
+        let tail = String(
+            decoding: line.prefix(max(0, column - 1)).suffix(end.column - label),
+            as: UTF8.self
+        )
+        let form = #"^\](\(\s*+(<>)?+(\s++("([^"\\]|\\.)*+"|'([^'\\]|\\.)*+'"#
+            + #"|\(([^()\\]|\\.)*+\)))?+\s*+\)|\[([^\[\]\\]|\\.)*+\])$"#
+        return tail.range(of: form, options: .regularExpression) == nil ? nil : tail
     }
 
     /// Whether a link was written `<address>`: its end is one column past its

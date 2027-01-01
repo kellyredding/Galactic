@@ -147,9 +147,10 @@ final class OpenableAddressTests: XCTestCase {
                  "[**https://a.example**](ssh://b.example)",
                  "https://a.example (ssh://b.example)"),
             Case("no address, a label in angle brackets", "[<https://shown.example>]()",
-                 "https://shown.example"),
+                 "[<https://shown.example>]()"),
             Case("no address, angle brackets inside the label",
-                 "[a <https://shown.example> b]()", "a https://shown.example b"),
+                 "[a <https://shown.example> b]()",
+                 "[a <https://shown.example> b]()"),
             Case("a refused link's title isn't drawn", "[x](\(file) \"title\")",
                  "x (\(file))"),
             Case("a refused link in a list, beside a live one",
@@ -223,6 +224,119 @@ final class OpenableAddressTests: XCTestCase {
                  "x", [Link("x", "https://example.com/a")]),
             Case("a space spelt with an entity", "[x](&#32;https://example.com/a)",
                  "x ( https://example.com/a)"),
+        ])
+    }
+
+    // MARK: - A link with no address
+
+    func testALinkWithNoAddressShowsAsTyped() {
+        assertRenders([
+            Case("in a sentence", "read [atlas]() today", "read [atlas]() today"),
+            Case("a call", "queue[job]() runs", "queue[job]() runs"),
+            Case("empty angle brackets",
+                 "see [atlas](<>) here", "see [atlas](<>) here"),
+            Case("spaces", "see [atlas](   ) here", "see [atlas](   ) here"),
+            Case("a title that looks like an end",
+                 "a [atlas](<> 'n](m') b", "a [atlas](<> 'n](m') b"),
+            Case("a reference by a second name",
+                 "a [atlas][m] b\n\n[m]: <>", "a [atlas][m] b"),
+            Case("a reference with empty brackets",
+                 "a [atlas][] b\n\n[atlas]: <>", "a [atlas][] b"),
+            Case("a reference by its name alone",
+                 "a [atlas] b\n\n[atlas]: <>", "a [atlas] b"),
+            Case("no label", "[]()", "[]()"),
+            Case("an end inside code in the label",
+                 "see [`a]()`]() now", "see [a]()]() now"),
+            Case("brackets in the label", "[a [b] c]()", "[a [b] c]()"),
+            Case("a web address as the label stays dead",
+                 "see [https://atlas.example]() now",
+                 "see [https://atlas.example]() now"),
+            Case("in a cell", "| x |\n|---|\n| run[n](<>) |", "x\nrun[n](<>)"),
+            Case("in a sentence a table follows",
+                 "go[k]() first\n| x |\n|---|\n| 1 |", "go[k]() first\nx\n1"),
+            Case("on an indented later line",
+                 "one\n   two[k]( ) end", "one two[k]( ) end"),
+            Case("on a later line short of its item's indent",
+                 "- one\ntwo[k](<>) end", "•\tone two[k](<>) end"),
+            Case("on a later line of a quote",
+                 "> one\n>    two[k]( ) end", "one two[k]( ) end"),
+            Case("on a later line that starts with a tab",
+                 "one\n\ttwo[k]( ) end", "one two[k]( ) end"),
+            Case("a title in double quotes",
+                 "see [atlas](<> \"old map\") here",
+                 "see [atlas](<> \"old map\") here"),
+            Case("after a line broken by a backslash",
+                 "Calls\\\nsize[queue]\ndrop[row]() first",
+                 "Calls\nsize[queue] drop[row]() first"),
+            Case("a reference after a stray bracket",
+                 "oops][b] x\n\n[b]: <>", "oops][b] x"),
+            Case("a reference right under its definition",
+                 "[i]: <>\nuse x[i] now", "use x[i] now"),
+            Case("a live link beside them stays live",
+                 "[live](https://example.com/a), [shut](ssh://b.example), [not]()",
+                 "live, shut (ssh://b.example), [not]()",
+                 [Link("live", "https://example.com/a")]),
+            Case("a picture with no address is its description",
+                 "a ![atlas]() b", "a atlas b"),
+        ])
+    }
+
+    func testALongLineOfLinksWithNoAddressIsDrawnPromptly() {
+        let line = String(repeating: "[a]() ", count: 16_000) + "end"
+        let start = Date()
+        let drawn = MarkdownAttributedText.attributed(line).string
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30)
+        XCTAssertTrue(drawn == line)
+    }
+
+    func testALinkWithNoAddressKeepsItsLabelsStyling() {
+        let body = NSFont.systemFont(ofSize: 13)
+        let rendered = MarkdownAttributedText.attributed(
+            "[**atlas**]()", bodyFont: body
+        )
+        XCTAssertEqual(rendered.string, "[atlas]()")
+        var bold: [Bool] = []
+        rendered.enumerateAttribute(
+            .font, in: NSRange(location: 0, length: rendered.length)
+        ) { value, range, _ in
+            let traits = (value as? NSFont)?.fontDescriptor.symbolicTraits
+            bold += Array(
+                repeating: traits?.contains(.bold) == true, count: range.length
+            )
+        }
+        XCTAssertEqual(bold, [false] + Array(repeating: true, count: 5)
+            + [false, false, false])
+    }
+
+    // MARK: - Inside a picture's name, and labels that can't be seen
+
+    func testALinkInAPicturesNameIsWrittenOut() {
+        let picture = "https://example.com/p.png"
+        let written = "at map (https://a.example/m) end"
+        assertRenders([
+            Case("under the picture's link",
+                 "![at [map](https://a.example/m) end](\(picture))", written,
+                 [Link(written, picture)]),
+            Case("inside bold",
+                 "![**[map](https://a.example/m)**](\(picture))",
+                 "map (https://a.example/m)",
+                 [Link("map (https://a.example/m)", picture)]),
+            Case("an address in angle brackets keeps them",
+                 "![<https://a.example/m>](\(picture))",
+                 "<https://a.example/m>",
+                 [Link("<https://a.example/m>", picture)]),
+        ])
+    }
+
+    func testALiveLinkWhoseLabelCantBeSeenShowsItsAddress() {
+        let address = "https://example.com/z"
+        assertRenders([
+            Case("zero-width spaces", "[\u{200B}\u{2060}](\(address))", address,
+                 [Link(address, address)]),
+            Case("a space", "[ ](\(address))", address, [Link(address, address)]),
+            Case("one that can be seen keeps its label",
+                 "[\u{200B}z](\(address))", "\u{200B}z",
+                 [Link("\u{200B}z", address)]),
         ])
     }
 
