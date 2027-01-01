@@ -15,25 +15,24 @@ final class VisualBellCadenceTests: XCTestCase {
         flashCount: 3, flashDuration: 0.03, gapDuration: 0.01
     )
 
+    @MainActor
     private func collect(
         _ cadence: VisualBellCadence
-    ) -> [Bool] {
+    ) async -> [Bool] {
         var states: [Bool] = []
         cadence.run { states.append($0) }
 
-        let done = expectation(description: "cadence finished")
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + cadence.totalDuration + 0.1
-        ) { done.fulfill() }
-        wait(for: [done], timeout: cadence.totalDuration + 2)
+        // Due after the end, so that a state too many would be seen.
+        await passMainQueueTimer(cadence.totalDuration + 0.1)
 
         return states
     }
 
     // MARK: - The sequence
 
-    func testItFlashesOnceForEachFlashInTheCadence() {
-        let states = collect(quick)
+    @MainActor
+    func testItFlashesOnceForEachFlashInTheCadence() async {
+        let states = await collect(quick)
 
         XCTAssertEqual(
             states, [true, false, true, false, true, false],
@@ -42,14 +41,16 @@ final class VisualBellCadenceTests: XCTestCase {
     }
 
     /// A cue that ended lit would leave whatever renders it permanently tinted.
-    func testItEndsDark() {
-        let states = collect(quick)
+    @MainActor
+    func testItEndsDark() async {
+        let states = await collect(quick)
 
         XCTAssertEqual(states.last, false, "the sequence must settle dark")
     }
 
-    func testASingleFlashCadenceIsOnePair() {
-        let states = collect(
+    @MainActor
+    func testASingleFlashCadenceIsOnePair() async {
+        let states = await collect(
             VisualBellCadence(
                 flashCount: 1, flashDuration: 0.03, gapDuration: 0.01
             )

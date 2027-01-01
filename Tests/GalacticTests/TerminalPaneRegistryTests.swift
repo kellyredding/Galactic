@@ -29,18 +29,11 @@ import XCTest
 @MainActor
 final class TerminalPaneRegistryTests: XCTestCase {
 
-    /// Let the main queue drain.
-    private func settle() {
-        let done = expectation(description: "settle")
-        DispatchQueue.main.async { done.fulfill() }
-        wait(for: [done], timeout: 2)
-    }
-
     // MARK: - The completion is always asynchronous
 
     /// The requirement's whole point: the path where the answer is already
     /// known is the one that must still not answer inline.
-    func testTheCompletionIsAsynchronousWithNothingRegistered() {
+    func testTheCompletionIsAsynchronousWithNothingRegistered() async {
         let registry = TerminalPaneCoordinator()
         var completed = false
 
@@ -53,13 +46,13 @@ final class TerminalPaneRegistryTests: XCTestCase {
             "an empty registry must not answer before returning — a quit "
                 + "replies from this completion after saying terminateLater"
         )
-        settle()
+        await drainMainQueue()
         XCTAssertTrue(completed, "and it must still answer")
     }
 
     /// The same requirement on the populated path, so a conformer cannot pass
     /// by being async only when it has work to do.
-    func testTheCompletionIsAsynchronousWithPanesRegistered() {
+    func testTheCompletionIsAsynchronousWithPanesRegistered() async {
         let registry = TerminalPaneCoordinator()
         let harness = PaneHarness()
         harness.registerPane(.session, on: registry)
@@ -72,13 +65,13 @@ final class TerminalPaneRegistryTests: XCTestCase {
             "both paths must have the same reentrancy semantics; one method "
                 + "with two is the harder bug"
         )
-        settle()
+        await drainMainQueue()
         XCTAssertTrue(completed)
     }
 
     // MARK: - Which panes, not whether any
 
-    func testTheCompletionNamesThePanesHoldingWork() {
+    func testTheCompletionNamesThePanesHoldingWork() async {
         let registry = TerminalPaneCoordinator()
         let harness = PaneHarness()
         harness.registerPane(.session, on: registry)
@@ -87,7 +80,7 @@ final class TerminalPaneRegistryTests: XCTestCase {
         var reported: Set<TerminalPaneKind>?
 
         registry.checkUnsavedWork(kinds: [.session, .shell]) { reported = $0 }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(
             reported, [.shell],
@@ -96,7 +89,7 @@ final class TerminalPaneRegistryTests: XCTestCase {
         )
     }
 
-    func testKindsNotAskedAboutAreNotReported() {
+    func testKindsNotAskedAboutAreNotReported() async {
         let registry = TerminalPaneCoordinator()
         let harness = PaneHarness()
         harness.registerPane(.session, on: registry)
@@ -105,7 +98,7 @@ final class TerminalPaneRegistryTests: XCTestCase {
         var reported: Set<TerminalPaneKind>?
 
         registry.checkUnsavedWork(kinds: [.shell]) { reported = $0 }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(
             reported, [.shell],
@@ -113,7 +106,7 @@ final class TerminalPaneRegistryTests: XCTestCase {
         )
     }
 
-    func testAWithdrawnCheckerIsNotAsked() {
+    func testAWithdrawnCheckerIsNotAsked() async {
         let registry = TerminalPaneCoordinator()
         let harness = PaneHarness()
         let pane = harness.registerPane(.shell, on: registry)
@@ -122,7 +115,7 @@ final class TerminalPaneRegistryTests: XCTestCase {
         var reported: Set<TerminalPaneKind>?
 
         registry.checkUnsavedWork(kinds: [.shell]) { reported = $0 }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(
             reported, [],

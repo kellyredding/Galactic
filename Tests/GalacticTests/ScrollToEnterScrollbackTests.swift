@@ -22,15 +22,6 @@ final class ScrollToEnterScrollbackTests: XCTestCase {
 
     private let optedOut = StubConfiguration()
 
-    /// Let the main queue drain, plus optionally wait out a duration.
-    private func settle(_ seconds: TimeInterval = 0) {
-        let done = expectation(description: "settle")
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.02) {
-            done.fulfill()
-        }
-        wait(for: [done], timeout: seconds + 2)
-    }
-
     // MARK: - The entry rule
 
     func testScrollEntersWhenEnabledWithContentAboveTheFold() {
@@ -97,11 +88,12 @@ final class ScrollToEnterScrollbackTests: XCTestCase {
 
     /// The wheel case — no phases will ever arrive, so the clock is the only
     /// thing that can clear the gate.
-    func testTheCooldownClearsOnceTheWindowElapses() {
+    @MainActor
+    func testTheCooldownClearsOnceTheWindowElapses() async {
         let entry = ScrollToEnterScrollback(window: window)
 
         entry.beginCooldown(configuration: enabled)
-        settle(window)
+        await passMainQueueTimer(window)
 
         XCTAssertTrue(
             entry.shouldEnter(
@@ -140,7 +132,8 @@ final class ScrollToEnterScrollbackTests: XCTestCase {
 
     /// Two dismissals inside one window. The second re-arm must leave exactly
     /// one cooldown running, not stack a second on top of it.
-    func testReArmingReplacesTheCooldownRatherThanStackingOne() {
+    @MainActor
+    func testReArmingReplacesTheCooldownRatherThanStackingOne() async {
         let entry = ScrollToEnterScrollback(window: window)
 
         entry.beginCooldown(configuration: enabled)
@@ -148,7 +141,7 @@ final class ScrollToEnterScrollbackTests: XCTestCase {
 
         XCTAssertTrue(entry.isCoolingDown)
 
-        settle(window)
+        await passMainQueueTimer(window)
 
         XCTAssertFalse(
             entry.isCoolingDown,

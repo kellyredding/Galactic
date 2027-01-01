@@ -13,32 +13,25 @@ final class TerminalBellDebounceTests: XCTestCase {
     /// burst lands well inside it.
     private let window: TimeInterval = 0.2
 
-    /// Let the main queue drain, plus optionally wait out a duration.
-    private func settle(_ seconds: TimeInterval = 0) {
-        let done = expectation(description: "settle")
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.02) {
-            done.fulfill()
-        }
-        wait(for: [done], timeout: seconds + 2)
-    }
-
-    func testTheFirstBellRuns() {
+    @MainActor
+    func testTheFirstBellRuns() async {
         let debounce = TerminalBellDebounce(window: window)
         var runs = 0
 
         debounce.fire { runs += 1 }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(runs, 1, "a bell with nothing in flight must be heard")
     }
 
     /// The burst this exists for — a rapid stream of BEL bytes.
-    func testABurstInsideTheWindowIsCollapsedToOne() {
+    @MainActor
+    func testABurstInsideTheWindowIsCollapsedToOne() async {
         let debounce = TerminalBellDebounce(window: window)
         var runs = 0
 
         for _ in 0..<10 { debounce.fire { runs += 1 } }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(
             runs, 1,
@@ -46,14 +39,16 @@ final class TerminalBellDebounceTests: XCTestCase {
         )
     }
 
-    func testABellAfterTheWindowRunsAgain() {
+    @MainActor
+    func testABellAfterTheWindowRunsAgain() async {
         let debounce = TerminalBellDebounce(window: window)
         var runs = 0
 
         debounce.fire { runs += 1 }
-        settle(window)
+        await drainMainQueue()
+        await passMainQueueTimer(window)
         debounce.fire { runs += 1 }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(runs, 2, "the gate must open again once the window passes")
     }
@@ -62,33 +57,29 @@ final class TerminalBellDebounceTests: XCTestCase {
     /// every attempt. Under a continuous stream that never reopens the gate, so
     /// a terminal ringing steadily would go silent instead of ringing once per
     /// window.
-    func testDroppedAttemptsDoNotExtendTheWindow() {
-        // A longer window than the other cases, so the deadline a correct gate
-        // uses and the one a resetting gate would use are far enough apart to
-        // tell apart on a busy machine.
-        let window: TimeInterval = 0.4
+    @MainActor
+    func testDroppedAttemptsDoNotExtendTheWindow() async {
         let debounce = TerminalBellDebounce(window: window)
         var runs = 0
 
-        debounce.fire { runs += 1 }
-        settle()
-        XCTAssertEqual(runs, 1, "the first bell is heard")
-
-        // Four more attempts, all well inside the first window — the last of
-        // them lands around 0.26s, so a gate that reset on every attempt would
-        // stay shut until ~0.66s.
-        for _ in 0..<4 {
-            settle(0.04)
-            debounce.fire { runs += 1 }
+        debounce.fire {
+            runs += 1
+            // Falls due after a gate that holds to its first deadline, and
+            // before one that the attempts below have restarted.
+            DispatchQueue.main.asyncAfter(deadline: .now() + self.window) {
+                XCTAssertEqual(
+                    runs, 1, "every attempt inside the window is dropped")
+                debounce.fire { runs += 1 }
+            }
+            // Puts those attempts measurably later than that timer.
+            usleep(100_000)
         }
-        settle()
-        XCTAssertEqual(runs, 1, "every attempt inside the window is dropped")
+        // Queued before the first bell runs, so ahead of the gate's timer.
+        for _ in 0..<4 { debounce.fire { runs += 1 } }
 
-        // Now past the deadline measured from the accepted run (~0.42s) and
-        // comfortably short of where a resetting gate would put it.
-        settle(0.22)
-        debounce.fire { runs += 1 }
-        settle()
+        await drainMainQueue()
+        await passMainQueueTimer(window)
+        await drainMainQueue()
 
         XCTAssertEqual(
             runs, 2,
@@ -98,19 +89,18 @@ final class TerminalBellDebounceTests: XCTestCase {
 
     /// Callers hand this engine callbacks that touch AppKit, so where the body
     /// runs is part of the contract rather than an implementation detail.
-    func testTheBodyRunsOnTheMainQueue() {
+    func testTheBodyRunsOnTheMainQueue() async {
         let debounce = TerminalBellDebounce(window: window)
         var ranOnMain = false
-        let done = expectation(description: "body ran")
 
-        DispatchQueue.global().async {
-            debounce.fire {
-                ranOnMain = Thread.isMainThread
-                done.fulfill()
+        await withCheckedContinuation { (next: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                debounce.fire { ranOnMain = Thread.isMainThread }
+                // Behind the bell's own hop, so it runs after the body.
+                DispatchQueue.main.async { next.resume() }
             }
         }
 
-        wait(for: [done], timeout: 2)
         XCTAssertTrue(
             ranOnMain,
             "a bell delivered off the main thread must still respond on it"
@@ -119,7 +109,8 @@ final class TerminalBellDebounceTests: XCTestCase {
 
     /// Two panes of the same session hold separate gates; one ringing must not
     /// silence the other.
-    func testSeparateGatesDoNotInterfere() {
+    @MainActor
+    func testSeparateGatesDoNotInterfere() async {
         let session = TerminalBellDebounce(window: window)
         let shell = TerminalBellDebounce(window: window)
         var sessionRuns = 0
@@ -127,7 +118,7 @@ final class TerminalBellDebounceTests: XCTestCase {
 
         session.fire { sessionRuns += 1 }
         shell.fire { shellRuns += 1 }
-        settle()
+        await drainMainQueue()
 
         XCTAssertEqual(sessionRuns, 1)
         XCTAssertEqual(shellRuns, 1, "a sibling pane's bell is a separate event")

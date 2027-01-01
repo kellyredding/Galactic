@@ -14,13 +14,20 @@ final class ReviewDeliveryTests: XCTestCase {
         sent = []
     }
 
-    /// A store that keeps every review and answers `id`.
-    private func store(answering id: Int64?, async: Bool = false) -> ReviewStore {
+    /// A store that keeps every review and answers `id`. Given `offMain`, it
+    /// answers off the main queue, then runs that on it.
+    private func store(
+        answering id: Int64?, offMain: (() -> Void)? = nil
+    ) -> ReviewStore {
         ReviewStore(
             store: { review, completion in
                 self.stored.append(review)
-                if async {
-                    DispatchQueue.global().async { completion(id) }
+                if let offMain {
+                    DispatchQueue.global().async {
+                        completion(id)
+                        // Behind whatever the answer queued there.
+                        DispatchQueue.main.async { offMain() }
+                    }
                 } else {
                     completion(id)
                 }
@@ -74,21 +81,25 @@ final class ReviewDeliveryTests: XCTestCase {
         XCTAssertEqual(review.detail["notes"] as? [String], ["a", "b"])
     }
 
-    func testAPointerAnsweredOffTheMainQueueIsSentOnIt() {
-        let done = expectation(description: "sent")
-        ReviewDelivery.deliver(
-            message: "the whole review",
-            noteCount: 1,
-            kind: .file,
-            eventType: "files:reviewed",
-            destination: destination(store(answering: 7, async: true)),
-            send: { text in
-                XCTAssertTrue(Thread.isMainThread)
-                self.sent.append(text)
-                done.fulfill()
-            }
-        )
-        wait(for: [done], timeout: 2)
+    @MainActor
+    func testAPointerAnsweredOffTheMainQueueIsSentOnIt() async {
+        await withCheckedContinuation { (next: CheckedContinuation<Void, Never>) in
+            ReviewDelivery.deliver(
+                message: "the whole review",
+                noteCount: 1,
+                kind: .file,
+                eventType: "files:reviewed",
+                destination: destination(
+                    store(answering: 7, offMain: { next.resume() })),
+                send: { text in
+                    XCTAssertTrue(Thread.isMainThread)
+                    self.sent.append(text)
+                }
+            )
+            // A store never asked will never answer.
+            if stored.isEmpty { next.resume() }
+        }
+        XCTAssertEqual(stored.count, 1)
         XCTAssertEqual(sent.count, 1)
     }
 

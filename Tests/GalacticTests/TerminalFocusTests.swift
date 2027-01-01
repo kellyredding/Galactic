@@ -37,19 +37,19 @@ final class TerminalFocusTests: XCTestCase {
     }
 
     /// The request defers, so every assertion has to wait a turn.
-    private func settle() {
-        let done = expectation(description: "runloop settled")
-        DispatchQueue.main.async {
-            DispatchQueue.main.async { done.fulfill() }
-        }
-        wait(for: [done], timeout: 1)
+    @MainActor
+    private func settle() async {
+        await drainMainQueue()
+        // Again, for a retry the first turn queued.
+        await drainMainQueue()
     }
 
     // MARK: - The predicate
 
     /// The whole point of the predicate: a pane that is not the surface in
     /// front of the user does not take the caret, however it came to be asked.
-    func testASurfaceThatIsNotVisibleNeitherResolvesNorFocuses() {
+    @MainActor
+    func testASurfaceThatIsNotVisibleNeitherResolvesNorFocuses() async {
         var resolved = false
         TerminalFocus.request(
             in: window,
@@ -60,7 +60,7 @@ final class TerminalFocusTests: XCTestCase {
             },
             onFocusedLivePane: {}
         )
-        settle()
+        await settle()
         XCTAssertFalse(
             resolved,
             "an invisible surface should not even ask what to focus"
@@ -71,7 +71,8 @@ final class TerminalFocusTests: XCTestCase {
         )
     }
 
-    func testAVisibleSurfaceTakesFirstResponder() {
+    @MainActor
+    func testAVisibleSurfaceTakesFirstResponder() async {
         TerminalFocus.request(
             in: window,
             isVisibleSurface: true,
@@ -80,7 +81,7 @@ final class TerminalFocusTests: XCTestCase {
             },
             onFocusedLivePane: {}
         )
-        settle()
+        await settle()
         XCTAssertTrue(
             window.firstResponder === pane,
             "the resolved target should hold first responder"
@@ -89,7 +90,8 @@ final class TerminalFocusTests: XCTestCase {
 
     // MARK: - The live-pane re-pin
 
-    func testFocusingTheLivePaneRepinsTheTail() {
+    @MainActor
+    func testFocusingTheLivePaneRepinsTheTail() async {
         var repinned = 0
         TerminalFocus.request(
             in: window,
@@ -99,13 +101,14 @@ final class TerminalFocusTests: XCTestCase {
             },
             onFocusedLivePane: { repinned += 1 }
         )
-        settle()
+        await settle()
         XCTAssertEqual(repinned, 1, "focusing the live pane should re-pin once")
     }
 
     /// Someone reading frozen history must not be snapped to the bottom, so
     /// the re-pin is skipped whenever an overlay took focus instead.
-    func testFocusingAnOverlayDoesNotRepinTheTail() {
+    @MainActor
+    func testFocusingAnOverlayDoesNotRepinTheTail() async {
         var repinned = 0
         TerminalFocus.request(
             in: window,
@@ -115,7 +118,7 @@ final class TerminalFocusTests: XCTestCase {
             },
             onFocusedLivePane: { repinned += 1 }
         )
-        settle()
+        await settle()
         XCTAssertEqual(
             repinned, 0, "an overlay taking focus must not re-pin the tail"
         )
@@ -129,7 +132,8 @@ final class TerminalFocusTests: XCTestCase {
 
     /// What should hold focus can change between asking and applying — an
     /// overlay may appear or go in that turn — so the target is resolved late.
-    func testTheTargetIsResolvedAfterTheRequestReturns() {
+    @MainActor
+    func testTheTargetIsResolvedAfterTheRequestReturns() async {
         var resolvedDuringCall = true
         var returned = false
         TerminalFocus.request(
@@ -144,14 +148,15 @@ final class TerminalFocusTests: XCTestCase {
             onFocusedLivePane: {}
         )
         returned = true
-        settle()
+        await settle()
         XCTAssertFalse(
             resolvedDuringCall,
             "the target must be resolved on the next turn, not inline"
         )
     }
 
-    func testResolvingToNothingAbandonsTheRequest() {
+    @MainActor
+    func testResolvingToNothingAbandonsTheRequest() async {
         var repinned = 0
         TerminalFocus.request(
             in: window,
@@ -159,12 +164,13 @@ final class TerminalFocusTests: XCTestCase {
             resolveTarget: { nil },
             onFocusedLivePane: { repinned += 1 }
         )
-        settle()
+        await settle()
         XCTAssertEqual(repinned, 0, "an abandoned request re-pins nothing")
         XCTAssertFalse(window.firstResponder === pane)
     }
 
-    func testNoWindowIsHarmless() {
+    @MainActor
+    func testNoWindowIsHarmless() async {
         var resolved = false
         TerminalFocus.request(
             in: nil,
@@ -175,7 +181,7 @@ final class TerminalFocusTests: XCTestCase {
             },
             onFocusedLivePane: {}
         )
-        settle()
+        await settle()
         XCTAssertFalse(resolved, "a view with no window has nothing to ask")
     }
 

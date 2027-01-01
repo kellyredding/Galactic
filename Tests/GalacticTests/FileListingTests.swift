@@ -99,10 +99,93 @@ final class FileListingTests: XCTestCase {
         }.sorted()
     }
 
-    /// Lets a read get some way in before the next line, however far that is.
-    private func spin(microseconds: Int) {
-        let end = DispatchTime.now() + .microseconds(microseconds)
-        while DispatchTime.now() < end {}
+    // MARK: - Holding a read
+
+    /// A FIFO standing where a folder was. A worker that comes to it waits in
+    /// `open` until it is opened for writing, and then finds nothing to list.
+    private final class Gate {
+        let name: String
+        private let folder: String
+        private let kept: String
+        private var fifo: String
+        private var writer: Int32 = -1
+
+        /// A worker came here, so this counts as read, and unlisted.
+        var wasReached: Bool { writer >= 0 }
+
+        init(_ name: String, in root: URL, keepingIn spare: URL) {
+            self.name = name
+            folder = root.appendingPathComponent(name).path
+            kept = spare.appendingPathComponent(name).path
+            fifo = folder
+            XCTAssertEqual(rename(folder, kept), 0)
+            XCTAssertEqual(mkfifo(folder, 0o600), 0)
+        }
+
+        /// Lets a waiting worker go on, and says whether one has come.
+        @discardableResult
+        func letThrough() -> Bool {
+            // Refused until a reader waits. Then held open, so that one yet to
+            // wake still finds a writer.
+            if writer < 0 { writer = open(fifo, O_WRONLY | O_NONBLOCK) }
+            return wasReached
+        }
+
+        /// Swapped, not moved: a worker on its way must find one or the other.
+        func putBack() {
+            XCTAssertEqual(renamex_np(kept, folder, UInt32(RENAME_SWAP)), 0)
+            fifo = kept
+        }
+
+        deinit {
+            if letThrough() { close(writer) }
+        }
+    }
+
+    /// Twelve folders, each holding another. Eleven get gates: more than a
+    /// read's workers, eight at most, can come to before it is stopped.
+    private func makeTwelveFolders(_ prefix: String) throws {
+        for number in 0..<12 { try touch("\(prefix)\(number)/in/file.txt") }
+    }
+
+    /// The root's folders in the order a read comes to them, which is the file
+    /// system's. A slice sorts it away.
+    private func foldersAsListed(startingWith prefix: String) throws -> [String] {
+        let directory = try XCTUnwrap(opendir(root.path))
+        defer { closedir(directory) }
+        var names: [String] = []
+        while let entry = readdir(directory) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) {
+                String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+            }
+            if name.hasPrefix(prefix) { names.append(name) }
+        }
+        return names
+    }
+
+    private func gate(_ names: some Sequence<String>) throws -> [Gate] {
+        let spare = FileManager.default.temporaryDirectory
+            .appendingPathComponent("listing-gates-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: spare, withIntermediateDirectories: true
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: spare) }
+        return names.map { Gate($0, in: root, keepingIn: spare) }
+    }
+
+    /// Lets through each worker that comes to a gate, until the listing rests.
+    private func rest(_ listing: FileListing, lettingThrough gates: [Gate]) async throws {
+        let deadline = Date().addingTimeInterval(ChildWait.limit)
+        while listing.reading != FileListing.Reading.none, Date() < deadline {
+            gates.forEach { $0.letThrough() }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(listing.reading, FileListing.Reading.none, "the listing never rested")
+    }
+
+    private func pathsOnDisk(unlistedIn gates: [Gate]) -> [String] {
+        let read = gates.filter(\.wasReached).map { $0.name + "/" }
+        return pathsOnDisk().filter { path in !read.contains { path.hasPrefix($0) } }
     }
 
     // MARK: - Reading
@@ -230,60 +313,92 @@ final class FileListingTests: XCTestCase {
         XCTAssertFalse(listing.hasUnread)
     }
 
-    private func makeFiveHundredFolders() throws {
-        for outer in 0..<20 {
-            for inner in 0..<25 {
-                try touch("d\(outer)/e\(inner)/file.txt")
-            }
-        }
-    }
-
-    /// Where each stop lands varies with the machine. Every landing has to
-    /// give the same answer.
     func testStoppingAReadThenGoingOnListsEveryPathOnce() async throws {
-        try makeFiveHundredFolders()
+        try makeTwelveFolders("f")
         let expected = pathsOnDisk()
 
-        for delay in [0, 100, 300, 600, 1_000, 2_000, 4_000, 8_000] {
-            let listing = makeListing()
-            await rest(listing) {
-                listing.readEverything()
-                spin(microseconds: delay)
-                listing.stop()
-            }
-            await rest(listing) {
-                listing.readEverything()
-                // Nothing is left when the stop came too late to matter.
-                if !listing.hasUnread { listing.onChange() }
-            }
-
-            XCTAssertEqual(paths(listing), expected, "stopped after \(delay) µs")
-            XCTAssertEqual(listing.entryCount, expected.count)
-            XCTAssertFalse(listing.hasUnread)
+        // Stopped as it starts, wherever that lands.
+        let early = makeListing()
+        await rest(early) {
+            early.readEverything()
+            early.stop()
         }
+        await rest(early) {
+            early.readEverything()
+            // Nothing is left when the stop came too late to matter.
+            if !early.hasUnread { early.onChange() }
+        }
+        XCTAssertEqual(paths(early), expected)
+        XCTAssertEqual(early.entryCount, expected.count)
+        XCTAssertFalse(early.hasUnread)
+
+        // Stopped part way through a level.
+        let listing = makeListing(timeLimit: 0)
+        await rest(listing) { listing.readTop() }
+        let folders = try foldersAsListed(startingWith: "f")
+        let first = try XCTUnwrap(folders.first)
+        let gates = try gate(folders.dropFirst())
+
+        listing.readEverything()
+        XCTAssertTrue(
+            ChildWait.until { gates.contains { $0.letThrough() } },
+            "the read came to no gate")
+        listing.stop()
+        gates.forEach { $0.putBack() }
+        try await rest(listing, lettingThrough: gates)
+
+        XCTAssertTrue(
+            paths(listing).contains("\(first)/in"),
+            "precondition: a folder was read before the stop")
+        XCTAssertFalse(
+            paths(listing).contains("\(first)/in/file.txt"), "the stopped read went on")
+        XCTAssertTrue(listing.hasUnread)
+
+        await rest(listing) { listing.readEverything() }
+
+        XCTAssertEqual(paths(listing), pathsOnDisk(unlistedIn: gates))
+        XCTAssertEqual(listing.entryCount, pathsOnDisk(unlistedIn: gates).count)
+        XCTAssertFalse(listing.hasUnread)
     }
 
     func testReadsReplacingOneAnotherListEveryPathOnce() async throws {
-        try makeFiveHundredFolders()
-        let expected = pathsOnDisk()
+        try makeTwelveFolders("x")
+        try makeTwelveFolders("y")
+        let listing = makeListing(timeLimit: 0)
+        await rest(listing) { listing.readTop() }
+        let named = try foldersAsListed(startingWith: "x")
+        let first = try XCTUnwrap(named.first)
+        let firstGates = try gate(named.dropFirst())
+        let secondGates = try gate(try foldersAsListed(startingWith: "y").dropFirst())
 
-        for delay in [0, 100, 300, 600, 1_000, 2_000, 4_000, 8_000] {
-            let listing = makeListing(timeLimit: 0)
-            await rest(listing) { listing.readTop() }
-            await rest(listing) {
-                listing.readFolders(named: ["d1"])
-                spin(microseconds: delay)
-                listing.readFolders(named: ["e2"])
-                spin(microseconds: delay)
-                listing.readEverything()
-                spin(microseconds: delay)
-                listing.readEverything()
-            }
+        listing.readFolders(named: ["x"])
+        XCTAssertTrue(
+            ChildWait.until { firstGates.contains { $0.letThrough() } },
+            "the first read came to no gate")
+        listing.readFolders(named: ["y"])
+        firstGates.forEach { $0.putBack() }
+        XCTAssertTrue(
+            ChildWait.until {
+                // The second read starts only once the first has ended.
+                firstGates.forEach { $0.letThrough() }
+                return secondGates.contains { $0.letThrough() }
+            },
+            "the second read came to no gate")
+        secondGates.forEach { $0.putBack() }
+        listing.readEverything()
+        listing.readEverything()
 
-            XCTAssertEqual(paths(listing), expected, "replaced after \(delay) µs")
-            XCTAssertEqual(listing.entryCount, expected.count)
-            XCTAssertFalse(listing.hasUnread)
-        }
+        // What the first read sent is ahead of this on the queue.
+        await drainMainQueue()
+        XCTAssertTrue(
+            paths(listing).contains("\(first)/in"), "a replaced read's finds were lost")
+
+        let gates = firstGates + secondGates
+        try await rest(listing, lettingThrough: gates)
+
+        XCTAssertEqual(paths(listing), pathsOnDisk(unlistedIn: gates))
+        XCTAssertEqual(listing.entryCount, pathsOnDisk(unlistedIn: gates).count)
+        XCTAssertFalse(listing.hasUnread)
     }
 
     func testADroppedListingIsNotKeptAliveByItsRead() throws {
