@@ -37,12 +37,13 @@ final class ProcessTreeSignalTests: XCTestCase {
     // Positive control: without the group, the same child survives, which is
     // what lets the case above tell the two apart.
     func testSignallingOnlyTheLeaderLeavesItsChildRunning() throws {
-        let (leader, child) = try spawnLeader()
+        let answers = childFile()
+        let (leader, child) = try spawnLeader(childAnswersIn: answers)
 
-        ProcessTreeSignal.send(SIGTERM, to: leader, group: nil)
-        reap(leader)
+        XCTAssertTrue(ProcessTreeSignal.send(SIGTERM, to: leader, group: nil))
+        XCTAssertTrue(exited(leader), "the leader outlived the signal it was sent")
 
-        XCTAssertFalse(gone(child, within: 0.5))
+        XCTAssertEqual(ChildWait.fate(of: child, answeringIn: answers), .answered)
         XCTAssertTrue(ProcessTreeSignal.isAlive(pid: leader, group: leader))
     }
 
@@ -68,13 +69,17 @@ final class ProcessTreeSignalTests: XCTestCase {
     // Positive control: the same group survives the polite signals on their
     // own, so the case above is the escalation's doing.
     func testThePoliteSignalsAloneLeaveAnIgnoringGroupRunning() throws {
-        let (leader, child) = try spawnLeader(ignoring: "HUP TERM")
+        let leaderAnswers = childFile()
+        let childAnswers = childFile()
+        let (leader, child) = try spawnLeader(
+            ignoring: "HUP TERM", leaderAnswersIn: leaderAnswers, childAnswersIn: childAnswers
+        )
 
-        ProcessTreeSignal.send(SIGHUP, to: leader, group: leader)
-        ProcessTreeSignal.send(SIGTERM, to: leader, group: leader)
+        XCTAssertTrue(ProcessTreeSignal.send(SIGHUP, to: leader, group: leader))
+        XCTAssertTrue(ProcessTreeSignal.send(SIGTERM, to: leader, group: leader))
 
-        XCTAssertFalse(exited(leader, within: 0.5))
-        XCTAssertFalse(gone(child, within: 0.1))
+        XCTAssertEqual(ChildWait.fate(of: leader, answeringIn: leaderAnswers), .answered)
+        XCTAssertEqual(ChildWait.fate(of: child, answeringIn: childAnswers), .answered)
     }
 
     func testEachFirstSignalHasItsEscalation() {
@@ -92,31 +97,37 @@ final class ProcessTreeSignalTests: XCTestCase {
     // MARK: - Helpers
 
     /// `ignoring` names signals the leader ignores, which its child inherits.
+    /// Each writes to the file it is given when sent SIGINFO, as `sleep` does
+    /// by itself.
     private func spawnLeader(
-        ignoring signals: String? = nil
+        ignoring signals: String? = nil,
+        leaderAnswersIn leaderAnswers: URL? = nil,
+        childAnswersIn childAnswers: URL? = nil
     ) throws -> (leader: pid_t, child: pid_t) {
-        let pidFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("galactic-tree-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: pidFile) }
+        let pidFile = childFile()
 
         let trap = signals.map { "trap '' \($0); " } ?? ""
+        let answer = leaderAnswers.map { "trap 'echo > \"\($0.path)\"' INFO; " } ?? ""
+        let output = childAnswers.map { " > '\($0.path)' 2>&1" } ?? ""
         let leader = try spawn(
-            script: "\(trap)sleep 30 & echo $! > '\(pidFile.path)'; wait",
+            script: "\(trap)\(answer)sleep \(ChildWait.childLife)\(output) & echo $! > '\(pidFile.path)'; "
+                + "while kill -0 $! 2>/dev/null; do wait; done",
             ownGroup: true
         )
 
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            if let text = try? String(contentsOf: pidFile, encoding: .utf8),
-               let child = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                return (leader, child)
-            }
-            usleep(10_000)
+        var child: pid_t?
+        _ = ChildWait.until {
+            let text = try? String(contentsOf: pidFile, encoding: .utf8)
+            child = text.flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return child != nil
         }
-        throw NSError(
-            domain: "ProcessTreeSignalTests", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "the leader never reported its child's pid"]
-        )
+        guard let child else {
+            throw NSError(
+                domain: "ProcessTreeSignalTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "the leader never reported its child's pid"]
+            )
+        }
+        return (leader, child)
     }
 
     private func spawn(script: String, ownGroup: Bool) throws -> pid_t {
@@ -148,24 +159,14 @@ final class ProcessTreeSignalTests: XCTestCase {
 
     /// Polls rather than blocks, so a leader the escalation failed to stop
     /// fails the case instead of hanging the suite.
-    private func exited(_ pid: pid_t, within seconds: TimeInterval = 2) -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            var status: Int32 = 0
-            if waitpid(pid, &status, WNOHANG) == pid { return true }
-            usleep(10_000)
-        }
-        return false
+    private func exited(_ pid: pid_t) -> Bool {
+        var status: Int32 = 0
+        return ChildWait.until { waitpid(pid, &status, WNOHANG) == pid }
     }
 
     /// The child is reparented once its leader exits, so it can only be
     /// polled, not waited on.
-    private func gone(_ pid: pid_t, within seconds: TimeInterval = 2) -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if kill(pid, 0) != 0 { return true }
-            usleep(10_000)
-        }
-        return false
+    private func gone(_ pid: pid_t) -> Bool {
+        ChildWait.until { kill(pid, 0) != 0 }
     }
 }

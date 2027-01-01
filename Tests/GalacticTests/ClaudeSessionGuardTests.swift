@@ -106,16 +106,18 @@ final class ClaudeSessionGuardTests: XCTestCase {
             interactive: holder(pid, startedAt: Date()),
             steps: [(0.05, SIGTERM), (0.1, SIGKILL)]
         )
-        XCTAssertTrue(reaped(pid))
+        // Its `sleep` running out would end the stop too.
+        XCTAssertEqual(signalThatEnded(pid), SIGKILL, "the escalation didn't end the holder")
     }
 
     // Positive control: the polite signals alone leave it running, so the case
     // above is the escalation's doing.
     func testAHolderIgnoringTheHangupSurvivesThePoliteSignals() throws {
-        let pid = try spawnIgnoringHangup()
-        killpg(pid, SIGHUP)
-        killpg(pid, SIGTERM)
-        XCTAssertFalse(reaped(pid, within: 0.3))
+        let answers = childFile()
+        let pid = try spawnIgnoringHangup(answeringIn: answers)
+        XCTAssertEqual(killpg(pid, SIGHUP), 0)
+        XCTAssertEqual(killpg(pid, SIGTERM), 0)
+        XCTAssertEqual(ChildWait.fate(of: pid, answeringIn: answers), .answered)
     }
 
     // Positive control for the two cases above: a recycled pid is refused and
@@ -182,7 +184,7 @@ final class ClaudeSessionGuardTests: XCTestCase {
 
     func testAHolderAlreadyGoneReturnsAtOnce() async throws {
         let pid = try spawn("exit 0")
-        XCTAssertTrue(reaped(pid))
+        XCTAssertTrue(reaped(pid), "precondition: the holder never exited")
         try await ClaudeSessionGuard.stop(interactive: holder(pid, startedAt: Date()))
     }
 
@@ -224,32 +226,35 @@ final class ClaudeSessionGuardTests: XCTestCase {
     }
 
     /// Returns once the shell has installed its trap, so no signal arrives
-    /// before it is in place.
-    private func spawnIgnoringHangup() throws -> pid_t {
-        let ready = FileManager.default.temporaryDirectory
-            .appendingPathComponent("galactic-guard-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: ready) }
-        let pid = try spawn("trap '' HUP TERM; : > '\(ready.path)'; sleep 30 & wait")
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            if FileManager.default.fileExists(atPath: ready.path) { return pid }
-            usleep(10_000)
-        }
-        throw NSError(
-            domain: "ClaudeSessionGuardTests", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "the shell never installed its trap"]
+    /// before it is in place. Given `answers`, it writes there when sent SIGINFO.
+    private func spawnIgnoringHangup(answeringIn answers: URL? = nil) throws -> pid_t {
+        let ready = childFile()
+        let answer = answers.map { "trap 'echo > \"\($0.path)\"' INFO; " } ?? ""
+        let pid = try spawn(
+            "trap '' HUP TERM; \(answer): > '\(ready.path)'; sleep \(ChildWait.childLife) & "
+                + "while kill -0 $! 2>/dev/null; do wait; done"
         )
+        guard ChildWait.until({ FileManager.default.fileExists(atPath: ready.path) }) else {
+            throw NSError(
+                domain: "ClaudeSessionGuardTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "the shell never installed its trap"]
+            )
+        }
+        return pid
     }
 
     /// The test process is the parent, so it reaps; polled so a stop that
     /// failed fails the case instead of hanging the suite.
-    private func reaped(_ pid: pid_t, within seconds: TimeInterval = 2) -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            var status: Int32 = 0
-            if waitpid(pid, &status, WNOHANG) == pid { return true }
-            usleep(10_000)
-        }
-        return false
+    private func reaped(_ pid: pid_t) -> Bool {
+        var status: Int32 = 0
+        return ChildWait.until { waitpid(pid, &status, WNOHANG) == pid }
+    }
+
+    /// Nil when it ended by itself, or never did. Reaps it.
+    private func signalThatEnded(_ pid: pid_t) -> Int32? {
+        var status: Int32 = 0
+        guard ChildWait.until({ waitpid(pid, &status, WNOHANG) == pid }) else { return nil }
+        let signal = status & 0x7f
+        return signal == 0 ? nil : signal
     }
 }
