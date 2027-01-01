@@ -43,6 +43,7 @@ public enum ClaudeSessionGuardError: Error, LocalizedError, Equatable {
     case noShortId(String)
     case signalFailed(pid_t, Int32)
     case stillRunning(String)
+    case unconfirmed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -56,6 +57,9 @@ public enum ClaudeSessionGuardError: Error, LocalizedError, Equatable {
             return "Process \(pid) could not be signalled: \(String(cString: strerror(code)))."
         case .stillRunning(let sessionId):
             return "The session holding \(sessionId) was still running after being stopped."
+        case .unconfirmed(let sessionId):
+            return "Claude Code couldn't say whether the session holding \(sessionId) has stopped. "
+                + "Try again in a moment."
         }
     }
 }
@@ -65,8 +69,13 @@ public enum ClaudeSessionGuardError: Error, LocalizedError, Equatable {
 public final class ClaudeSessionGuard: @unchecked Sendable {
     private let runner: ProcessRunner
 
-    public init(claudePath: String) {
-        runner = ProcessRunner(binaryPath: claudePath, defaultTimeout: 5)
+    // A busy Mac was measured taking over 8 s to bring even a shell to its first line.
+    public convenience init(claudePath: String) {
+        self.init(claudePath: claudePath, timeout: 30)
+    }
+
+    init(claudePath: String, timeout: TimeInterval) {
+        runner = ProcessRunner(binaryPath: claudePath, defaultTimeout: timeout)
     }
 
     public func holders(of sessionIds: [String]) async -> ClaudeSessionHolderLookup {
@@ -79,7 +88,8 @@ public final class ClaudeSessionGuard: @unchecked Sendable {
         }
     }
 
-    /// Returns once the holder's process has exited.
+    /// Returns once the holder's process has exited. With no start time to watch
+    /// it by: once the session is unlisted, or the listing fails and its pid is gone.
     public func stop(_ holder: ClaudeSessionHolder) async throws {
         guard holder.isBackground else {
             return try await Self.stop(interactive: holder)
@@ -91,13 +101,20 @@ public final class ClaudeSessionGuard: @unchecked Sendable {
             _ = try await self.runner.run(args: ["stop", id])
         }
         if holder.startedAt != nil {
-            return try await Self.stop(holder) { _ in try await stopWorker() }
+            do {
+                return try await Self.stop(holder) { _ in try await stopWorker() }
+            } catch ProcessRunError.timedOut {
+                return try await Self.stop(interactive: holder)
+            }
         }
         // Without a start time its pid cannot be watched or signalled safely,
         // so ask the listing instead, once `claude stop` has returned.
         try await stopWorker()
-        if case .found = await holders(of: [holder.sessionId]) {
-            throw ClaudeSessionGuardError.stillRunning(holder.sessionId)
+        switch await holders(of: [holder.sessionId]) {
+        case .none: return
+        case .found: throw ClaudeSessionGuardError.stillRunning(holder.sessionId)
+        case .unknown where Self.processStart(holder.pid) == nil: return
+        case .unknown: throw ClaudeSessionGuardError.unconfirmed(holder.sessionId)
         }
     }
 
@@ -139,8 +156,11 @@ public final class ClaudeSessionGuard: @unchecked Sendable {
         try await stop(holder, steps: steps) { group in
             guard send(SIGHUP, holder.pid, group) else {
                 let code = errno
-                // Exited since it was verified: the exit watch has it.
-                if code == ESRCH { return }
+                // Gone or going, so the exit watch has it. An exiting group answers EPERM,
+                // but its pid still takes signal 0, which one we may not signal refuses.
+                if code == ESRCH || (code == EPERM && (kill(holder.pid, 0) == 0 || errno == ESRCH)) {
+                    return
+                }
                 throw ClaudeSessionGuardError.signalFailed(holder.pid, code)
             }
         }

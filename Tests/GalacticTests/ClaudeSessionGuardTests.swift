@@ -151,11 +151,12 @@ final class ClaudeSessionGuardTests: XCTestCase {
         XCTAssertTrue(reaped(pid))
     }
 
+    // pid 1 is one we may not signal. The stand-in `send` means only signal 0
+    // ever reaches it.
     func testAFailedHangupForAnotherReasonIsReported() async throws {
-        let pid = try spawn("sleep 30")
         do {
             try await ClaudeSessionGuard.stop(
-                interactive: holder(pid, startedAt: Date()),
+                interactive: holder(1, startedAt: Date()),
                 steps: [],
                 send: { _, _, _ in
                     errno = EPERM
@@ -164,7 +165,7 @@ final class ClaudeSessionGuardTests: XCTestCase {
             )
             XCTFail("a hangup refused with EPERM was taken as a stop")
         } catch let error as ClaudeSessionGuardError {
-            XCTAssertEqual(error, .signalFailed(pid, EPERM))
+            XCTAssertEqual(error, .signalFailed(1, EPERM))
         }
     }
 
@@ -182,6 +183,186 @@ final class ClaudeSessionGuardTests: XCTestCase {
         XCTAssertTrue(reaped(pid))
     }
 
+    // MARK: - The `claude stop` command
+
+    func testAStopCommandThatRunsOutOfTimeIsFollowedByTheForcedStop() async throws {
+        let pid = try spawnIgnoringHangup()
+        let guardian = ClaudeSessionGuard(claudePath: try standInThatNeverStops(), timeout: 1)
+        try await guardian.stop(worker(pid, startedAt: Date()))
+        XCTAssertEqual(signalThatEnded(pid), SIGKILL, "the forced stop didn't end the holder")
+    }
+
+    func testAStopCommandThatRunsOutOfTimeHangsUpTheHolderFirst() async throws {
+        let guardian = ClaudeSessionGuard(claudePath: try standInThatNeverStops(), timeout: 1)
+        let deadline = Date().addingTimeInterval(ChildWait.limit)
+        var written = ""
+        // The forced stop can kill a slow shell before it writes anything, which
+        // says nothing about order, so another holder is asked.
+        repeat {
+            let signals = childFile()
+            let pid = try spawnWritingDownItsSignal(to: signals)
+            try await guardian.stop(worker(pid, startedAt: Date()))
+            XCTAssertTrue(reaped(pid))
+            written = (try? String(contentsOf: signals, encoding: .utf8)) ?? ""
+        } while written.isEmpty && Date() < deadline
+        XCTAssertEqual(written, "HUP\n", "the first signal wasn't the hangup")
+    }
+
+    func testAStopCommandThatFailsIsReportedAndTheHolderLeftRunning() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        let guardian = ClaudeSessionGuard(claudePath: try standIn("exit 1"))
+        do {
+            try await guardian.stop(worker(pid, startedAt: Date()))
+            XCTFail("a failed `claude stop` was taken as a stop")
+        } catch ProcessRunError.cliError(_, let status, _) {
+            XCTAssertEqual(status, 1)
+        }
+        XCTAssertNotNil(ClaudeSessionGuard.processStart(pid), "the holder was stopped")
+    }
+
+    func testWithoutAStartAStopCommandThatRunsOutOfTimeIsReported() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        let guardian = ClaudeSessionGuard(claudePath: try standInThatNeverStops(), timeout: 1)
+        do {
+            try await guardian.stop(worker(pid, startedAt: nil))
+            XCTFail("a `claude stop` that ran out of time was taken as a stop")
+        } catch ProcessRunError.timedOut {}
+        XCTAssertNotNil(ClaudeSessionGuard.processStart(pid), "the holder was stopped")
+    }
+
+    // A listing that fails, one that isn't JSON and one that prints nothing.
+    private let unreadableListings = ["exit 1", "echo nope", ":"]
+
+    func testWithoutAStartAStopIsUnconfirmedWhenTheListingCannotBeRead() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        for later in unreadableListings {
+            let guardian = ClaudeSessionGuard(
+                claudePath: try standInListingOnce(pid, then: later)
+            )
+            guard case .found(let holders) = await guardian.holders(of: ["s"]) else {
+                return XCTFail("precondition: the worker was not listed")
+            }
+            do {
+                try await guardian.stop(holders[0])
+                XCTFail("`\(later)` was taken as a stop")
+            } catch let error as ClaudeSessionGuardError {
+                XCTAssertEqual(error, .unconfirmed("s"), later)
+            }
+        }
+    }
+
+    func testWithoutAStartAGoneProcessHasStoppedThoughTheListingCannotBeRead() async throws {
+        for later in unreadableListings {
+            let pid = try spawn("sleep \(ChildWait.childLife)")
+            let guardian = ClaudeSessionGuard(
+                claudePath: try standInListingOnce(pid, then: later)
+            )
+            guard case .found(let holders) = await guardian.holders(of: ["s"]) else {
+                return XCTFail("precondition: the worker was not listed")
+            }
+            kill(pid, SIGKILL)
+            XCTAssertTrue(reaped(pid), "precondition: the holder never exited")
+            do {
+                try await guardian.stop(holders[0])
+            } catch {
+                XCTFail("`\(later)`: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func testAnUnconfirmedStopSaysToTryAgain() {
+        XCTAssertEqual(
+            ClaudeSessionGuardError.unconfirmed("s").errorDescription,
+            "Claude Code couldn't say whether the session holding s has stopped. "
+                + "Try again in a moment."
+        )
+    }
+
+    func testWithoutAStartAStopIsDoneOnceTheListingNoLongerNamesIt() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        let guardian = ClaudeSessionGuard(claudePath: try standIn(#"""
+        [ "$1" = stop ] && exit 0
+        echo '[]'
+        """#))
+        try await guardian.stop(worker(pid, startedAt: nil))
+    }
+
+    func testWithoutAStartAWorkerStillListedIsReportedRunning() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        let guardian = ClaudeSessionGuard(claudePath: try standIn(#"""
+        [ "$1" = stop ] && exit 0
+        echo '[{"pid":\#(pid),"sessionId":"s","kind":"background","id":"w"}]'
+        """#))
+        do {
+            try await guardian.stop(worker(pid, startedAt: nil))
+            XCTFail("a worker still listed was taken as stopped")
+        } catch let error as ClaudeSessionGuardError {
+            XCTAssertEqual(error, .stillRunning("s"))
+        }
+    }
+
+    func testAListingSlowerThanFiveSecondsIsHeard() async throws {
+        let guardian = ClaudeSessionGuard(claudePath: try standIn(#"""
+        sleep 6
+        echo '[{"pid":4242,"sessionId":"s","kind":"background","id":"w"}]'
+        """#))
+        let lookup = await guardian.holders(of: ["s"])
+        XCTAssertEqual(
+            lookup,
+            .found([ClaudeSessionHolder(pid: 4242, sessionId: "s", kind: "background", id: "w")])
+        )
+    }
+
+    // A holder that has exited but isn't reaped: the real send to its group is
+    // refused with EPERM, not ESRCH.
+    func testAHolderThatExitsUnreapedBeforeTheHangupIsStopped() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        try await ClaudeSessionGuard.stop(
+            interactive: holder(pid, startedAt: Date()),
+            steps: [],
+            send: { signal, target, group in
+                kill(target, SIGKILL)
+                XCTAssertTrue(ChildWait.until { ClaudeSessionGuard.processStart(target) == nil })
+                let sent = ProcessTreeSignal.send(signal, to: target, group: group)
+                let code = errno
+                XCTAssertFalse(sent)
+                XCTAssertEqual(code, EPERM)
+                errno = code
+                return sent
+            }
+        )
+        XCTAssertTrue(reaped(pid))
+    }
+
+    // Stands in for a holder that has begun to exit: refused while still there.
+    // The step that ends it is scheduled only once the refusal is taken as going.
+    func testAHolderStillThereWhenItsGroupRefusesTheHangupIsStopped() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        try await ClaudeSessionGuard.stop(
+            interactive: holder(pid, startedAt: Date()),
+            steps: [(0.05, SIGKILL)],
+            send: { _, _, _ in
+                errno = EPERM
+                return false
+            }
+        )
+        XCTAssertEqual(signalThatEnded(pid), SIGKILL)
+    }
+
+    func testAHolderReapedBeforeTheRefusedHangupIsJudgedIsStopped() async throws {
+        let pid = try spawn("sleep \(ChildWait.childLife)")
+        try await ClaudeSessionGuard.stop(
+            interactive: holder(pid, startedAt: Date()),
+            steps: [],
+            send: { _, target, _ in
+                kill(target, SIGKILL)
+                XCTAssertTrue(self.reaped(target))
+                errno = EPERM
+                return false
+            }
+        )
+    }
+
     func testAHolderAlreadyGoneReturnsAtOnce() async throws {
         let pid = try spawn("exit 0")
         XCTAssertTrue(reaped(pid), "precondition: the holder never exited")
@@ -194,6 +375,39 @@ final class ClaudeSessionGuardTests: XCTestCase {
         ClaudeSessionHolder(
             pid: pid, sessionId: "s", kind: "interactive", status: "idle", startedAt: startedAt
         )
+    }
+
+    private func worker(_ pid: pid_t, startedAt: Date?) -> ClaudeSessionHolder {
+        ClaudeSessionHolder(
+            pid: pid, sessionId: "s", kind: "background", status: "busy",
+            startedAt: startedAt, id: "w"
+        )
+    }
+
+    /// A script standing in for `claude`, run with the guard's arguments.
+    private func standIn(_ script: String) throws -> String {
+        let file = childFile()
+        try "#!/bin/sh\n\(script)\n".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        return file.path
+    }
+
+    /// A `claude` that lists the worker the first time it is asked, and runs
+    /// `later` after that.
+    private func standInListingOnce(_ pid: pid_t, then later: String) throws -> String {
+        let listed = childFile()
+        return try standIn(#"""
+        [ "$1" = stop ] && exit 0
+        if [ -e '\#(listed.path)' ]; then \#(later); exit; fi
+        : > '\#(listed.path)'
+        echo '[{"pid":\#(pid),"sessionId":"s","kind":"background","id":"w"}]'
+        """#)
+    }
+
+    /// `exec`, so that ending the command at its time limit leaves no `sleep`
+    /// behind.
+    private func standInThatNeverStops() throws -> String {
+        try standIn("exec sleep \(ChildWait.childLife)")
     }
 
     /// A shell leading a group of its own, as a terminal's child does. The
@@ -240,6 +454,22 @@ final class ClaudeSessionGuardTests: XCTestCase {
                 userInfo: [NSLocalizedDescriptionKey: "the shell never installed its trap"]
             )
         }
+        return pid
+    }
+
+    /// A shell that writes to `file` which of SIGHUP and SIGTERM it was first to
+    /// handle, and exits.
+    private func spawnWritingDownItsSignal(to file: URL) throws -> pid_t {
+        let ready = childFile()
+        let pid = try spawn(
+            "trap 'echo HUP > \"\(file.path)\"; exit' HUP; "
+                + "trap 'echo TERM > \"\(file.path)\"; exit' TERM; "
+                + "sleep \(ChildWait.childLife) & : > '\(ready.path)'; wait"
+        )
+        XCTAssertTrue(
+            ChildWait.until { FileManager.default.fileExists(atPath: ready.path) },
+            "the shell never installed its traps"
+        )
         return pid
     }
 
