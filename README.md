@@ -177,6 +177,8 @@ adds that import itself: `Galactic` doesn't re-export it.
 - `ThemePreference` / `AppearanceSettings` — the system, light or
   dark choice, saved in `UserDefaults` and applied to the whole
   app.
+- `ThemeSwitcher` — that choice as three glyphs in a pill, the
+  chosen one filled.
 - `SavedWindow` / `WindowPlacement` — where a window was left,
   and where it opens on the screens connected now: scaled to its
   screen, then kept inside it. `WindowPlacement.restore` does that
@@ -185,6 +187,16 @@ adds that import itself: `Galactic` doesn't re-export it.
   `UserDefaults`.
 - `SavedWindowWatcher` — hands the app a new `SavedWindow` as one
   window moves or resizes. Make it after the restore.
+- `HistoryArrowButtons` / `HistoryArrow` — the back and forward
+  chevrons of a title bar, each with its tooltip and whether it can
+  be pressed.
+- `SidebarToggleButton` — the button that shows and hides a sidebar
+  on either side of a window.
+- `SidebarResizeHandle` — the strip a drag resizes a sidebar by,
+  within a range of widths, and its cursors. It draws nothing.
+- `ClickThrough` — lets a click on a window behind another app
+  reach what was clicked, web and text views too when the app names
+  them.
 
 ### Engine
 

@@ -64,6 +64,45 @@ final class GalacticChromePublicSurfaceTests: XCTestCase {
     }
 
     @MainActor
+    func testTheHistoryArrowsAreMadeFromOutside() {
+        var back = HistoryArrow(title: "Back", shortcut: "⌘[", isEnabled: false)
+        back.isEnabled = true
+        XCTAssertEqual([back.title, back.shortcut], ["Back", "⌘["])
+        XCTAssertNotEqual(back, HistoryArrow(title: "Forward", shortcut: "⌘]", isEnabled: true))
+        XCTAssertNotNil(HistoryArrowButtons(back: back, forward: back, onBack: {}, onForward: {}))
+    }
+
+    @MainActor
+    func testTheSidebarsPiecesAreMadeFromOutside() {
+        XCTAssertNotNil(SidebarToggleButton(isVisible: true) {})
+        XCTAssertNotNil(SidebarToggleButton(isVisible: false, edge: .trailing, help: "Hide List") {})
+
+        XCTAssertNotNil(SidebarResizeHandle(
+            currentWidth: 240, range: 180...400, onWidthChange: { _ in }, onDragEnd: { _ in }
+        ))
+        XCTAssertNotNil(SidebarResizeHandle(
+            currentWidth: 240, range: 180...400, edge: .trailing, dragCursor: .closedHand,
+            onDragStart: {}, onWidthChange: { _ in }, onDragEnd: { _ in }
+        ))
+        // The view behind the handle stays the library's own.
+        XCTAssertTrue(SidebarResizeHandle.NSViewType.self == NSView.self)
+    }
+
+    @MainActor
+    func testTheThemeSwitcherIsMadeFromOutside() {
+        XCTAssertNotNil(ThemeSwitcher(selection: .system) { _ in })
+    }
+
+    func testClickThroughIsReachedFromOutside() {
+        // Named, not called: it would change every view in the test process.
+        // Compared as types: a function taking any class would convert to this one.
+        let enable = ClickThrough.enable(also:)
+        XCTAssertTrue(type(of: enable) == (([NSView.Type]) -> Void).self)
+        let enableForViewsAlone: () -> Void = { ClickThrough.enable() }
+        XCTAssertNotNil(enableForViewsAlone)
+    }
+
+    @MainActor
     func testTheWindowPlacementPiecesAreMadeFromOutside() throws {
         _ = NSApplication.shared
         let scratch = try ScratchDefaults()
