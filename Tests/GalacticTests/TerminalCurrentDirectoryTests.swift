@@ -28,23 +28,26 @@ final class TerminalCurrentDirectoryTests: XCTestCase {
     private func start(_ backend: SwiftTermBackend) {
         backend.startProcess(
             executable: "/bin/sh",
-            args: ["-c", "cd \"$1\" && exec sleep 30", "sh", folder.path],
+            args: ["-c", "cd \"$1\" && exec sleep \(ChildWait.childLife)", "sh", folder.path],
             environment: [],
             execName: "sh",
             currentDirectory: "/"
         )
     }
 
-    private func isIn(_ expected: URL, _ backend: SwiftTermBackend) -> Bool {
-        let deadline = Date().addingTimeInterval(10)
+    /// Waits for the child's own `cd`: a busy Mac was measured taking 13 s to
+    /// let the shell run at all. A failure names the folder last answered.
+    private func assertArrives(
+        in expected: URL, _ backend: SwiftTermBackend, _ message: String,
+        line: UInt = #line
+    ) {
         let wanted = FilePaths.canonical(expected)
-        while Date() < deadline {
-            if backend.currentDirectory.map(FilePaths.canonical) == wanted {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        var last: String?
+        _ = ChildWait.until {
+            last = backend.currentDirectory.map(FilePaths.canonical)
+            return last == wanted
         }
-        return false
+        XCTAssertEqual(last, wanted, message, line: line)
     }
 
     func testFollowsTheChildIntoAFolder() {
@@ -52,14 +55,14 @@ final class TerminalCurrentDirectoryTests: XCTestCase {
         start(backend)
         defer { backend.terminateProcess(signal: SIGKILL) }
 
-        XCTAssertTrue(isIn(folder, backend))
+        assertArrives(in: folder, backend, "the child's new folder was never answered")
     }
 
     func testADeletedFolderAnswersNil() throws {
         let backend = makeBackend()
         start(backend)
         defer { backend.terminateProcess(signal: SIGKILL) }
-        XCTAssertTrue(isIn(folder, backend), "precondition: the child is there")
+        assertArrives(in: folder, backend, "precondition: the child is there")
 
         try FileManager.default.removeItem(at: folder)
 
