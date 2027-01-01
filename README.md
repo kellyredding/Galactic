@@ -187,6 +187,10 @@ adds that import itself: `Galactic` doesn't re-export it.
   `UserDefaults`.
 - `SavedWindowWatcher` — hands the app a new `SavedWindow` as one
   window moves or resizes. Make it after the restore.
+- `TitleBar` — a SwiftUI view at either end of a title bar, at a
+  set width or its content's own; a tint for the bar alone; and an
+  icon before the window's name. For the text beside the name, use
+  SwiftUI's `navigationSubtitle(_:)`.
 - `HistoryArrowButtons` / `HistoryArrow` — the back and forward
   chevrons of a title bar, each with its tooltip and whether it can
   be pressed.

@@ -91,6 +91,27 @@ final class GalacticChromePublicSurfaceTests: XCTestCase {
     @MainActor
     func testTheThemeSwitcherIsMadeFromOutside() {
         XCTAssertNotNil(ThemeSwitcher(selection: .system) { _ in })
+        XCTAssertNotNil(ThemeSwitcher(selection: .system, fill: .clear) { _ in })
+    }
+
+    @MainActor
+    func testTheTitleBarsPiecesAreReachedFromOutside() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
+            styleMask: [.titled, .closable], backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+
+        window.addTitlebarAccessoryViewController(TitleBar.accessory(EmptyView(), edge: .leading))
+        XCTAssertEqual(TitleBar.accessory(EmptyView(), edge: .trailing, width: 54).view.frame.width, 54)
+        let bar = try XCTUnwrap(window.standardWindowButton(.closeButton)?.superview)
+        let untinted = bar.subviews.count
+        TitleBar.setTint(.systemTeal, of: window)
+        XCTAssertEqual(bar.subviews.count, untinted + 1)
+        TitleBar.setIcon(NSImage(size: NSSize(width: 16, height: 16)), of: window)
+
+        XCTAssertEqual(window.titlebarAccessoryViewControllers.count, 1)
     }
 
     func testClickThroughIsReachedFromOutside() {

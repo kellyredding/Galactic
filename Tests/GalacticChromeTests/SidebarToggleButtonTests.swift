@@ -46,7 +46,7 @@ final class SidebarToggleButtonTests: XCTestCase {
         let leading = try picture(of: SidebarToggleButton(isVisible: true) {})
         let trailing = try picture(of: SidebarToggleButton(isVisible: true, edge: .trailing) {})
 
-        XCTAssertNotEqual(leading, trailing)
+        XCTAssertGreaterThan(try leading.levelsApart(from: trailing), 1)
     }
 
     /// Compared by halves: mirroring the layout moves the glyph by part of a pixel.
@@ -75,8 +75,7 @@ final class SidebarToggleButtonTests: XCTestCase {
         return ink
     }
 
-    private func picture(of view: some View) throws -> Data {
-        let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
-        return try XCTUnwrap(image.dataProvider?.data) as Data
+    private func picture(of view: some View) throws -> NSBitmapImageRep {
+        NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: view).cgImage))
     }
 }
