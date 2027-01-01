@@ -21,7 +21,7 @@ final class ProcessRunnerTests: XCTestCase {
             }
         }
 
-        wait(for: [resolved], timeout: 2)
+        wait(for: [resolved], timeout: ChildWait.limit)
         XCTAssertTrue(released { weakProcess }, "the failed run kept its process")
     }
 
@@ -38,26 +38,250 @@ final class ProcessRunnerTests: XCTestCase {
             }
         }
 
-        wait(for: [resolved], timeout: 5)
+        wait(for: [resolved], timeout: ChildWait.limit)
         // The EOF grace holds the run for two seconds after its pipes close.
         XCTAssertTrue(
-            released(within: 4) { weakProcess },
+            released { weakProcess },
             "the finished run kept its process"
         )
+    }
+
+    func testASynchronousRunThatCannotLaunchThrows() {
+        XCTAssertThrowsError(try ProcessRunner.runSync(
+            executableURL: URL(fileURLWithPath: "/nonexistent/galactic-test"),
+            arguments: [],
+            timeout: ChildWait.limit
+        )) { error in
+            guard case ProcessRunError.launchFailed = error else {
+                return XCTFail("threw \(error)")
+            }
+        }
+    }
+
+    // MARK: - Time limit
+
+    /// Until `run()` returns, a process's identifier reads 0, and `kill(0, …)`
+    /// signals the caller's whole process group.
+    func testALimitThatRunsOutDuringTheLaunchSignalsOnlyTheChild() throws {
+        let child = try startSleeping()
+        defer { end(child) }
+        let process = StandInProcess()
+        let resolved = DispatchSemaphore(value: 0)
+        let recorder = SignalRecorder()
+
+        drive(
+            standIn: process,
+            timeout: 0,
+            launch: { _ in
+                XCTAssertEqual(
+                    resolved.wait(timeout: .now() + ChildWait.limit), .success
+                )
+                // What `run()` returning changes.
+                process.identifier = child.processIdentifier
+                process.started = true
+            },
+            send: recorder.send
+        ) { _ in resolved.signal() }
+
+        let waited = XCTWaiter.wait(
+            for: [recorder.signalled], timeout: ChildWait.limit
+        )
+        guard waited == .completed else { return XCTFail("nothing signalled") }
+        let pid = child.processIdentifier
+        guard recorder.sent.allSatisfy({ $0.pid == pid }) else {
+            return XCTFail("signalled \(recorder.sent.map(\.pid)), not \(pid)")
+        }
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(child.terminationStatus, SIGKILL)
+    }
+
+    func testAProcessThatStartsAfterItsLimitRanOutIsTerminated() {
+        let resolved = DispatchSemaphore(value: 0)
+        let exited = expectation(description: "exited")
+        var child: Process?
+
+        drive(
+            executableURL: URL(fileURLWithPath: "/bin/sleep"),
+            arguments: ["\(ChildWait.childLife)"],
+            timeout: 0,
+            launch: { process in
+                XCTAssertEqual(
+                    resolved.wait(timeout: .now() + ChildWait.limit), .success
+                )
+                process.terminationHandler = { _ in exited.fulfill() }
+                try process.run()
+            },
+            // No SIGKILL, so that only `terminate()` can have ended it.
+            send: { _, _ in 0 },
+            track: { child = $0 }
+        ) { _ in resolved.signal() }
+
+        guard let child else { return XCTFail("no process") }
+        defer { end(child) }
+        let waited = XCTWaiter.wait(for: [exited], timeout: ChildWait.limit)
+        guard waited == .completed else {
+            return XCTFail("the late process was left running")
+        }
+        XCTAssertEqual(child.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(child.terminationStatus, SIGTERM)
+    }
+
+    func testALaunchThatThrowsAfterItsLimitRanOutIsAnsweredOnce() {
+        let resolved = DispatchSemaphore(value: 0)
+        weak var weakProcess: Process?
+        var answers: [String] = []
+
+        drive(
+            executableURL: URL(fileURLWithPath: "/nonexistent/galactic-test"),
+            timeout: 0,
+            launch: { _ in
+                XCTAssertEqual(
+                    resolved.wait(timeout: .now() + ChildWait.limit), .success
+                )
+                throw CocoaError(.fileNoSuchFile)
+            },
+            send: { _, _ in 0 },
+            track: { weakProcess = $0 }
+        ) { result in
+            if case .failure(let error) = result {
+                answers.append(error.localizedDescription)
+            }
+            resolved.signal()
+        }
+
+        // Released once nothing is left that could answer again.
+        XCTAssertTrue(released { weakProcess })
+        XCTAssertEqual(answers, ["galactic-test timed out after 0s"])
+    }
+
+    func testAProcessWithNoIdentifierIsNeverSignalled() {
+        let recorder = SignalRecorder()
+        weak var weakProcess: Process?
+        var asked = false
+
+        autoreleasepool {
+            let process = StandInProcess()
+            process.started = true
+            process.onIdentifierRead = { asked = true }
+            weakProcess = process
+            drive(standIn: process, timeout: 0, send: recorder.send)
+        }
+
+        // Released once the SIGKILL step, the last to hold it, has run.
+        XCTAssertTrue(released { weakProcess })
+        XCTAssertTrue(asked, "the SIGKILL step never read the identifier")
+        XCTAssertEqual(recorder.sent.map(\.pid), [])
+    }
+
+    func testACommandThatIgnoresSIGTERMIsKilledWhenItsLimitRunsOut() throws {
+        let child = try startSleeping()
+        defer { end(child) }
+        let pid = child.processIdentifier
+        let resolved = expectation(description: "resolved")
+        let recorder = SignalRecorder()
+        let process = StandInProcess()
+        process.identifier = pid
+        process.started = true
+        process.onTerminate = { recorder.note(pid, SIGTERM) }
+        var message: String?
+
+        drive(standIn: process, timeout: 0.1, send: recorder.send) { result in
+            if case .failure(let error as ProcessRunError) = result,
+                case .timedOut = error {
+                message = error.errorDescription
+            }
+            resolved.fulfill()
+        }
+
+        let waited = XCTWaiter.wait(
+            for: [resolved, recorder.signalled], timeout: ChildWait.limit
+        )
+        guard waited == .completed else {
+            return XCTFail("no SIGKILL: \(recorder.sent.map(\.signal))")
+        }
+        XCTAssertEqual(message, "stand-in timed out after 0s")
+        // A limit that beats the launch's return stops the child twice over,
+        // so only the order is pinned.
+        XCTAssertEqual(recorder.sent.first?.signal, SIGTERM)
+        XCTAssertTrue(recorder.sent.allSatisfy { $0.pid == pid })
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(child.terminationStatus, SIGKILL)
+    }
+
+    // MARK: - Standard input
+
+    func testAChildReadsAllOfItsStandardInput() throws {
+        // More than a pipe holds.
+        let input = Data((0..<1 << 20).map { UInt8(truncatingIfNeeded: $0) })
+
+        let output = try ProcessRunner.runSync(
+            executableURL: URL(fileURLWithPath: "/bin/cat"),
+            arguments: [],
+            stdin: input,
+            timeout: ChildWait.limit
+        )
+
+        XCTAssertEqual(output, input)
+    }
+
+    /// A write to a child that has exited raises SIGPIPE, which would end the
+    /// test process here.
+    func testAChildThatExitsBeforeItsInputIsWrittenIsAnsweredOnce() {
+        let resolved = DispatchSemaphore(value: 0)
+        let exited = DispatchSemaphore(value: 0)
+        weak var weakProcess: Process?
+        var answers: [String] = []
+
+        drive(
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            // More than a pipe holds.
+            stdin: Data(count: 1 << 20),
+            timeout: 0,
+            launch: { process in
+                XCTAssertEqual(
+                    resolved.wait(timeout: .now() + ChildWait.limit), .success
+                )
+                process.terminationHandler = { _ in exited.signal() }
+                try process.run()
+                XCTAssertEqual(
+                    exited.wait(timeout: .now() + ChildWait.limit), .success
+                )
+            },
+            send: { _, _ in 0 },
+            track: { weakProcess = $0 }
+        ) { result in
+            if case .failure(let error) = result {
+                answers.append(error.localizedDescription)
+            } else {
+                answers.append("success")
+            }
+            resolved.signal()
+        }
+
+        // Released once nothing is left that could answer again.
+        XCTAssertTrue(released { weakProcess })
+        XCTAssertEqual(answers, ["true timed out after 0s"])
     }
 
     // MARK: - Helpers
 
     private func drive(
         executableURL: URL,
+        arguments: [String] = [],
+        stdin: Data? = nil,
+        timeout: TimeInterval = ChildWait.limit,
+        launch: (Process) throws -> Void = { try $0.run() },
+        send: @escaping (pid_t, Int32) -> Int32 = kill,
         track: (Process) -> Void,
         completion: @escaping (Result<Data, Error>) -> Void
     ) {
         autoreleasepool {
             let (process, out, err, inPipe) = ProcessRunner.makeProcess(
                 executableURL: executableURL,
-                arguments: [],
-                stdin: nil,
+                arguments: arguments,
+                stdin: stdin,
                 currentDirectory: nil
             )
             track(process)
@@ -65,25 +289,97 @@ final class ProcessRunnerTests: XCTestCase {
                 process: process,
                 stdout: out,
                 stderr: err,
-                stdin: nil,
+                stdin: stdin,
                 stdinPipe: inPipe,
                 binary: executableURL.lastPathComponent,
-                timeout: 30,
+                timeout: timeout,
                 onLaunch: nil,
+                launch: launch,
+                send: send,
                 completion: completion
             )
         }
     }
 
-    private func released(
-        within seconds: TimeInterval = 1,
-        _ object: () -> AnyObject?
-    ) -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if autoreleasepool(invoking: { object() == nil }) { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        }
-        return autoreleasepool { object() == nil }
+    private func drive(
+        standIn process: StandInProcess,
+        timeout: TimeInterval,
+        launch: (Process) throws -> Void = { _ in },
+        send: @escaping (pid_t, Int32) -> Int32,
+        completion: @escaping (Result<Data, Error>) -> Void = { _ in }
+    ) {
+        ProcessRunner.drive(
+            process: process,
+            stdout: Pipe(),
+            stderr: Pipe(),
+            stdin: nil,
+            stdinPipe: nil,
+            binary: "stand-in",
+            timeout: timeout,
+            onLaunch: nil,
+            launch: launch,
+            send: send,
+            completion: completion
+        )
     }
+
+    /// A real child for a stand-in to name.
+    private func startSleeping() throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["\(ChildWait.childLife)"]
+        try process.run()
+        return process
+    }
+
+    private func end(_ process: Process) {
+        let pid = process.processIdentifier
+        if process.isRunning, pid > 0 { kill(pid, SIGKILL) }
+    }
+
+    private func released(_ object: () -> AnyObject?) -> Bool {
+        ChildWait.until {
+            RunLoop.current.run(until: Date())
+            return autoreleasepool { object() == nil }
+        }
+    }
+}
+
+/// Stands in for `kill`: notes what it was asked to signal, and passes on only
+/// a real process id, so a test never signals a process group.
+private final class SignalRecorder: @unchecked Sendable {
+    let signalled = XCTestExpectation(description: "signalled")
+    private let lock = NSLock()
+    private var noted: [(pid: pid_t, signal: Int32)] = []
+
+    var sent: [(pid: pid_t, signal: Int32)] { lock.withLock { noted } }
+
+    func note(_ pid: pid_t, _ signal: Int32) {
+        lock.withLock { noted.append((pid, signal)) }
+    }
+
+    func send(_ pid: pid_t, _ signal: Int32) -> Int32 {
+        note(pid, signal)
+        defer { signalled.fulfill() }
+        return pid > 0 ? kill(pid, signal) : -1
+    }
+}
+
+/// A `Process` that starts nothing: it answers as it is told to, and its
+/// `terminate()` only notes that it was asked.
+private final class StandInProcess: Process, @unchecked Sendable {
+    var started = false
+    var identifier: Int32 = 0
+    var onIdentifierRead: () -> Void = {}
+    var onTerminate: () -> Void = {}
+    override var isRunning: Bool { started }
+    override var processIdentifier: Int32 {
+        onIdentifierRead()
+        return identifier
+    }
+    override var terminationHandler: (@Sendable (Process) -> Void)? {
+        get { nil }
+        set {}
+    }
+    override func terminate() { onTerminate() }
 }

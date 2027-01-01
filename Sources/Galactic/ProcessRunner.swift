@@ -224,6 +224,8 @@ public final class ProcessRunner: @unchecked Sendable {
         binary: String,
         timeout limit: TimeInterval,
         onLaunch: (() -> Void)?,
+        launch: (Process) throws -> Void = { try $0.run() },
+        send: @escaping (pid_t, Int32) -> Int32 = kill,
         completion: @escaping (Result<Data, Error>) -> Void
     ) {
         // All completion state is mutated only on this serial queue,
@@ -237,6 +239,7 @@ public final class ProcessRunner: @unchecked Sendable {
         var outDone = false
         var errDone = false
         var finished = false
+        var limitRanOut = false
 
         let timer = DispatchSource.makeTimerSource(queue: coord)
         timer.schedule(deadline: .now() + limit)
@@ -335,14 +338,22 @@ public final class ProcessRunner: @unchecked Sendable {
             }
         }
 
-        timer.setEventHandler {
-            guard !finished else { return }
+        // Must run on `coord`.
+        func stopChild() {
             if process.isRunning { process.terminate() }
-            let pid = process.processIdentifier
             // Escalate to SIGKILL if SIGTERM is ignored.
             coord.asyncAfter(deadline: .now() + 2.0) {
-                if process.isRunning { kill(pid, SIGKILL) }
+                // Read now: it is 0 until `run()` has returned, and
+                // `kill(0, …)` signals the caller's whole process group.
+                let pid = process.processIdentifier
+                if process.isRunning, pid > 0 { _ = send(pid, SIGKILL) }
             }
+        }
+
+        timer.setEventHandler {
+            guard !finished else { return }
+            limitRanOut = true
+            stopChild()
             finish(.failure(ProcessRunError.timedOut(
                 binary: binary,
                 seconds: limit
@@ -354,23 +365,29 @@ public final class ProcessRunner: @unchecked Sendable {
         timer.activate()
 
         do {
-            try process.run()
+            try launch(process)
         } catch {
-            timer.cancel()
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            process.terminationHandler = nil
-            completion(.failure(ProcessRunError.launchFailed(
-                binary: binary,
-                underlying: error
-            )))
+            // Through `finish`: a limit that ran out first has already answered.
+            coord.async {
+                finish(.failure(ProcessRunError.launchFailed(
+                    binary: binary,
+                    underlying: error
+                )))
+            }
             return
         }
+
+        // A limit that ran out during the launch found nothing to stop.
+        coord.async { if limitRanOut { stopChild() } }
 
         onLaunch?()
 
         if let stdin, let inPipe {
-            inPipe.fileHandleForWriting.write(stdin)
+            // Writing to a child that has exited would end the app with SIGPIPE.
+            _ = fcntl(
+                inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1
+            )
+            try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
             try? inPipe.fileHandleForWriting.close()
         }
     }
