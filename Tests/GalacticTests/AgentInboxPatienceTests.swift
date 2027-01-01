@@ -4,17 +4,18 @@ import XCTest
 @testable import Galactic
 
 /// How long a typed message is given before it's marked, through the whole
-/// gesture at its shipped timings. These take as long as they describe.
+/// gesture at its shipped timings, on a clock the test drives.
 final class AgentInboxPatienceTests: XCTestCase {
 
     private final class Host: AgentInboxHost {
         let backend = StubBackend()
-        private let harness = StubHarness()
+        private let harness: StubHarness
         /// The bodies the agent has shown it took.
         var taken: Set<String> = []
         var alive = true
 
-        init() {
+        init(clock: ManualClock) {
+            harness = StubHarness(on: clock)
             harness.bytes = [0x0D]
             backend.kitty = true
             backend.output = true
@@ -40,10 +41,11 @@ final class AgentInboxPatienceTests: XCTestCase {
     private var inbox: AgentInbox!
     private var host: Host!
     private var consumer: AgentInboxConsumer!
+    private let clock = ManualClock()
 
     override func setUp() {
         inbox = AgentInbox()
-        host = Host()
+        host = Host(clock: clock)
         consumer = AgentInboxConsumer(inbox: inbox, host: host)
         for body in ["first", "second"] {
             inbox.enqueue(
@@ -51,19 +53,6 @@ final class AgentInboxPatienceTests: XCTestCase {
                     body: body, sourceLabel: "test", delivery: .standalone,
                     retry: .resubmit))
         }
-    }
-
-    /// Ends the polling the last delivery left on the main queue.
-    override func tearDown() {
-        host.alive = false
-    }
-
-    private func run(for seconds: TimeInterval) {
-        let done = expectation(description: "time passed")
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-            done.fulfill()
-        }
-        wait(for: [done], timeout: seconds + 5)
     }
 
     /// What three typings took, each a submit and its retries.
@@ -77,10 +66,9 @@ final class AgentInboxPatienceTests: XCTestCase {
 
     func testTheMarkComesNoSoonerThanThreeTypingsTook() {
         XCTAssertEqual(oldTotal, 18.9, accuracy: 0.001)
-        let started = Date()
         consumer.wake()
 
-        run(for: oldTotal - 0.3 - Date().timeIntervalSince(started))
+        clock.advance(by: oldTotal - 0.3)
 
         XCTAssertEqual(inbox.entries.map(\.state), [.ready, .ready])
         XCTAssertTrue(consumer.isDelivering, "the head stays out")
@@ -90,7 +78,7 @@ final class AgentInboxPatienceTests: XCTestCase {
             SessionSubmit.maxSubmitRetries + 1,
             "submit is pressed as before, and then nothing")
 
-        run(for: 2)
+        clock.advance(by: 2)
 
         XCTAssertEqual(inbox.entries.first?.state, .stalled)
         XCTAssertEqual(
@@ -101,11 +89,11 @@ final class AgentInboxPatienceTests: XCTestCase {
     func testASignAtFifteenSecondsIsAcceptedWithOneTyping() {
         let first = inbox.entries[0].id
         consumer.wake()
-        run(for: 15)
+        clock.advance(by: 15)
         XCTAssertEqual(inbox.entries.first?.id, first)
 
         host.taken = ["first"]
-        run(for: 0.5)
+        clock.advance(by: 0.5)
 
         XCTAssertEqual(inbox.entries.map(\.body), ["second"])
         XCTAssertEqual(

@@ -148,16 +148,22 @@ final class FileListingTests: XCTestCase {
         try FileManager.default.createDirectory(
             at: big, withIntermediateDirectories: true
         )
-        for index in 0..<17_000 {
-            // Bare `open`: this many files through Foundation takes seconds.
+        for index in 0..<200 {
             close(open(big.path + "/\(index)", O_CREAT | O_WRONLY, 0o644))
         }
-        let listing = await readWhole()
+        XCTAssertEqual(
+            FileListing.Sizes(), .init(piece: 16_384, buffer: 131_072),
+            "the shipped sizes")
+        // Shrunk so that the folder is more than a piece, and more than one
+        // call's worth of entries.
+        let listing = FileListing(
+            root: root, skipping: [], sizes: .init(piece: 64, buffer: 4_096))
+        await rest(listing) { listing.readEverything() }
 
         let listed = paths(listing)
-        XCTAssertEqual(listed.count, 17_001)
-        XCTAssertEqual(Set(listed).count, 17_001)
-        XCTAssertEqual(listing.entryCount, 17_001)
+        XCTAssertEqual(listed.count, 201)
+        XCTAssertEqual(Set(listed).count, 201)
+        XCTAssertEqual(listing.entryCount, 201)
     }
 
     // MARK: - Named folders

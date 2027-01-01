@@ -14,7 +14,9 @@ import Foundation
 /// Shared with `StubBackend` rather than nested, for the same reason that one
 /// is shared — the readiness gate and the submit verifier are two halves of
 /// one path, and two ideas of what a harness answers would drift.
-final class StubHarness: AgentHarness {
+final class StubHarness: ClockedHarness {
+    /// The main queue's, unless a test drives one of its own.
+    var clock = SubmitClock.main
     var bytes: [UInt8] = SessionSubmit.bytes
     var pacing: TimeInterval = SessionSubmit.inputPacingDelay
     var readinessTimeout: TimeInterval = SessionSubmit.kittyReadyTimeout
@@ -25,6 +27,10 @@ final class StubHarness: AgentHarness {
     var bypassing: Set<String> = ["/clear", "/compact"]
     var compose: (String) -> String = { $0 + " " }
     var configurationState: KeystrokeConfigurationState = .matching
+
+    init(on clock: ManualClock? = nil) {
+        if let clock { self.clock = clock.submitClock }
+    }
 
     var submitBytes: [UInt8] { bytes }
     var inputPacingDelay: TimeInterval { pacing }
@@ -45,8 +51,8 @@ final class StubHarness: AgentHarness {
 
     /// A harness with both bounded waits shortened, for the cases that exist
     /// to pin what happens when a wait gives up.
-    static func quick() -> StubHarness {
-        let harness = StubHarness()
+    static func quick(on clock: ManualClock? = nil) -> StubHarness {
+        let harness = StubHarness(on: clock)
         harness.readinessTimeout = 0.2
         harness.verifyTimeout = 0.2
         return harness

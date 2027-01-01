@@ -24,13 +24,13 @@ final class SubmitOutcomeTests: XCTestCase {
         }
     }
 
-    private let harness = StubHarness()
+    private let clock = ManualClock()
+    private lazy var harness = StubHarness(on: clock)
 
     /// A harness and backend for the whole-gesture cases: both bounded waits
-    /// shortened, and a backend that reports ready, so the test spends its time
-    /// on the outcome rather than on a five-second readiness timeout.
+    /// shortened, and a backend that reports ready.
     private func quickGesture() -> (StubHarness, StubBackend) {
-        let quick = StubHarness.quick()
+        let quick = StubHarness.quick(on: clock)
         quick.bytes = [0x0D]
         let backend = StubBackend()
         backend.kitty = true
@@ -39,31 +39,23 @@ final class SubmitOutcomeTests: XCTestCase {
         return (quick, backend)
     }
 
+    /// Let this many poll intervals pass.
     private func settle(_ turns: Int) {
-        for _ in 0..<turns {
-            let done = expectation(description: "poll turn")
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + SessionSubmit.submitVerifyPollInterval
-            ) { done.fulfill() }
-            wait(for: [done], timeout: 2)
-        }
+        clock.advance(
+            by: Double(turns) * SessionSubmit.submitVerifyPollInterval)
     }
 
     /// Run past a shortened verification bound, collecting every report.
     private func pastTheBound(
         _ configure: (StubHarness, StubBackend) -> Void
     ) -> StubBackend {
-        let quick = StubHarness.quick()
+        let quick = StubHarness.quick(on: clock)
         quick.bytes = [0x0D]
         quick.retries = 1
         let backend = StubBackend()
         configure(quick, backend)
 
-        let past = expectation(description: "past the bound")
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + quick.verifyTimeout + 0.4
-        ) { past.fulfill() }
-        wait(for: [past], timeout: quick.verifyTimeout + 2)
+        clock.advance(by: quick.verifyTimeout + 0.4)
         return backend
     }
 
@@ -143,27 +135,23 @@ final class SubmitOutcomeTests: XCTestCase {
 
     /// An inbox send that presses nothing is given its three windows too.
     func testAReportOnlySendIsWatchedForThreeRoundsByDefault() {
-        let quick = StubHarness.quick()
+        let quick = StubHarness.quick(on: clock)
         let backend = StubBackend()
         let agent = Agent()
-        let started = Date()
-        var after: TimeInterval?
-        let done = expectation(description: "reported")
+        var reported: [SubmitOutcome] = []
 
         backend.verifySubmission(
             harness: quick,
             verification: agent.verification,
             retry: .reportOnly,
-            outcome: { result in
-                XCTAssertEqual(result, .unconfirmed)
-                after = Date().timeIntervalSince(started)
-                done.fulfill()
-            })
-        wait(for: [done], timeout: 5)
+            outcome: { reported.append($0) })
 
         let round = quick.inputPacingDelay + quick.verifyTimeout
-        XCTAssertGreaterThanOrEqual(
-            after ?? 0, quick.verifyTimeout + 2 * round)
+        let total = quick.verifyTimeout + 2 * round
+        clock.advance(by: total - 0.05)
+        XCTAssertEqual(reported, [], "reported before the third round ended")
+        clock.advance(by: 0.1)
+        XCTAssertEqual(reported, [.unconfirmed])
     }
 
     /// `.resubmit` reports only once its retries are spent — the caller wants the
@@ -197,9 +185,7 @@ final class SubmitOutcomeTests: XCTestCase {
                 verification: agent.verification,
                 retry: .resubmit,
                 outcome: { reported.append($0) })
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + quick.verifyTimeout + 0.05
-            ) { agent.accepted = true }
+            clock.after(quick.verifyTimeout + 0.05) { agent.accepted = true }
         }
 
         XCTAssertEqual(reported, [.accepted])
@@ -219,9 +205,7 @@ final class SubmitOutcomeTests: XCTestCase {
                 harness: quick,
                 verification: agent.verification,
                 outcome: { reported.append($0) })
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + quick.verifyTimeout / 2
-            ) { agent.alive = false }
+            clock.after(quick.verifyTimeout / 2) { agent.alive = false }
         }
 
         XCTAssertEqual(reported, [.abandoned])

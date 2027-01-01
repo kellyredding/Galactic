@@ -27,10 +27,10 @@ final class TerminalCurrentDirectoryTests: XCTestCase {
     /// Starts in `/`, so arriving at `folder` is the child's own `cd`.
     private func start(_ backend: SwiftTermBackend) {
         backend.startProcess(
-            executable: "/bin/sh",
-            args: ["-c", "cd \"$1\" && exec sleep \(ChildWait.childLife)", "sh", folder.path],
+            executable: "/bin/dash",
+            args: ["-c", "cd \"$1\" && exec sleep \(ChildWait.childLife)", "dash", folder.path],
             environment: [],
-            execName: "sh",
+            execName: "dash",
             currentDirectory: "/"
         )
     }

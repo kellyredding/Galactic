@@ -67,7 +67,7 @@ public final class FileSearchPresenter: ObservableObject {
 
     private(set) var root: URL?
     let focus = ModalFocusCapture()
-    private let engine = FileSearchEngine()
+    let engine = FileSearchEngine()
 
     /// Replaced by tests, to cut a read short.
     var makeListing: (URL) -> FileListing {

@@ -13,21 +13,17 @@ import XCTest
 /// cannot be written by hand at all.
 final class PromptDeliveryTests: XCTestCase {
 
+    private let clock = ManualClock()
+
     private func harness() -> StubHarness {
-        let h = StubHarness.quick()
+        let h = StubHarness.quick(on: clock)
         h.bytes = [0x0D]
         return h
     }
 
-    /// Run the main queue for a while so the paced submit lands.
+    /// Let enough time pass that the paced submit lands.
     private func settle(_ turns: Int = 6) {
-        for _ in 0..<turns {
-            let done = expectation(description: "turn")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                done.fulfill()
-            }
-            wait(for: [done], timeout: 2)
-        }
+        clock.advance(by: Double(turns) * 0.05)
     }
 
     private func readyBackend() -> StubBackend {
@@ -141,11 +137,7 @@ final class PromptDeliveryTests: XCTestCase {
             "/handoff", harness: h, isAlive: { true }, verification: agent
         )
 
-        let past = expectation(description: "past the bound")
-        DispatchQueue.main.asyncAfter(deadline: .now() + h.verifyTimeout + 0.3) {
-            past.fulfill()
-        }
-        wait(for: [past], timeout: 3)
+        clock.advance(by: h.verifyTimeout + 0.3)
 
         XCTAssertEqual(
             backend.written, ["/handoff "], "the text goes out exactly once"

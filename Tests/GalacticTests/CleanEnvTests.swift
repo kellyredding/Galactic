@@ -10,7 +10,7 @@ final class CleanEnvTests: XCTestCase {
     func testItKeepsAListedVariableDropsAnotherAndPassesOnTheStatus() throws {
         let process = Process()
         process.executableURL = script
-        process.arguments = ["/bin/sh", "-c", "echo \"${LANG-unset} ${MADE_UP-unset}\"; exit 7"]
+        process.arguments = ["/bin/dash", "-c", "echo \"${LANG-unset} ${MADE_UP-unset}\"; exit 7"]
         process.environment = ["LANG": "kept", "MADE_UP": "leaked"]
         let pipe = Pipe()
         process.standardOutput = pipe

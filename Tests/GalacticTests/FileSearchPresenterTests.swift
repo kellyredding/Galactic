@@ -308,6 +308,12 @@ final class FileSearchPresenterTests: XCTestCase {
     func testClosingWhileSearchingLeavesNothingSearching() async throws {
         try writeNestedMatch()
         let p = presenter()
+        var made: FileListing?
+        p.makeListing = {
+            let listing = FileListing(root: $0)
+            made = listing
+            return listing
+        }
         var runs = 0
         p.onRun = { _ in runs += 1 }
         p.present()
@@ -315,8 +321,18 @@ final class FileSearchPresenterTests: XCTestCase {
         p.commit()
         XCTAssertTrue(p.isSearching)
 
+        // The engine's own handler still runs, ahead of the wait's.
+        let listing = try XCTUnwrap(made)
+        let rested = expectation(description: "the listing rests")
+        let engineChange = listing.onChange
+        listing.onChange = { [weak listing] in
+            engineChange()
+            if listing?.reading == FileListing.Reading.none { rested.fulfill() }
+        }
         p.dismiss()
-        try await Task.sleep(nanoseconds: 300_000_000)
+        await fulfillment(of: [rested], timeout: ChildWait.limit)
+        // A read of files started by the listing resting would be here.
+        await p.engine.task?.value
 
         XCTAssertFalse(p.isSearching)
         XCTAssertNil(p.progress)
@@ -731,7 +747,7 @@ final class FileSearchPresenterTests: XCTestCase {
     /// but the list is incidental and is allowed to arrive. Awaited rather than
     /// spun: spinning would block the actor the rows need in order to land.
     private func settleRootRows(
-        _ p: FileSearchPresenter, timeout: TimeInterval = 3
+        _ p: FileSearchPresenter, timeout: TimeInterval = ChildWait.limit
     ) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while p.rootFieldModel.rows.isEmpty, Date() < deadline {

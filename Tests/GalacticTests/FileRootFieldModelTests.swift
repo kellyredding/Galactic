@@ -62,10 +62,10 @@ final class FileRootFieldModelTests: XCTestCase {
         return m
     }
 
-    /// Long enough for one directory read to land.
+    /// Until a directory read has landed something to offer.
     private func settle(_ m: FileRootFieldModel) async throws {
-        for _ in 0..<200 {
-            if !m.rows.isEmpty { return }
+        let deadline = Date().addingTimeInterval(ChildWait.limit)
+        while m.rows.isEmpty, Date() < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
     }
@@ -185,23 +185,32 @@ final class FileRootFieldModelTests: XCTestCase {
     /// slot holds one parent, so whichever lands last wins — and when the one
     /// the field has *left* is the larger, it wins by being slower.
     ///
-    /// The ordering here is arranged rather than hoped for: the parent is given
-    /// enough entries that its read is comfortably the slower of the two, so it
-    /// is certain to land second. Before the fix the cache then named the
-    /// parent, and every keystroke inside the route went back to the disk for
-    /// children already in hand — which is the only way this is visible from
-    /// outside, and why the cache is reachable from here at all.
+    /// The ordering here is arranged rather than hoped for: the parent's read
+    /// is held until the route's has landed. Before the fix the cache then
+    /// named the parent, and every keystroke inside the route went back to the
+    /// disk for children already in hand — which is the only way this is
+    /// visible from outside, and why the cache is reachable from here at all.
     func testALateReadForALeftParentDoesNotEvictTheHeldOne() async throws {
-        for i in 0..<400 { _ = try makeDir("pad-\(i)", in: outer) }
         for name in ["alpha", "album"] { _ = try makeDir(name) }
-        let m = model()
+        let m = FileRootFieldModel(route: { [dir] in dir }, onCommit: { _ in })
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let parent = outer.path
+        m.listChildren = {
+            if $0 == parent {
+                _ = gate.wait(timeout: .now() + ChildWait.limit)
+            }
+            return FileDirectoryReader.childDirectories(of: $0)
+        }
 
+        m.beginEditing()
+        let parentRead = try XCTUnwrap(m.lastRead)
         m.edit(dir.path + "/al")
         try await settle(m)
         XCTAssertEqual(m.rows.count, 2, "precondition: the route's read landed")
 
-        // Long enough for the parent's read to land several times over.
-        try await Task.sleep(nanoseconds: 300_000_000)
+        gate.signal()
+        await parentRead.value
 
         XCTAssertEqual(
             m.cache?.parent, dir.path,

@@ -154,6 +154,29 @@ public enum SessionSubmit {
     }
 }
 
+/// The time the submit and readiness waits run on.
+struct SubmitClock {
+    let now: () -> Date
+    let after: (TimeInterval, @escaping () -> Void) -> Void
+
+    static let main = SubmitClock(
+        now: { Date() },
+        after: { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { work() }
+        })
+}
+
+/// A harness that brings a clock of its own, so a test can drive the waits.
+protocol ClockedHarness: AgentHarness {
+    var clock: SubmitClock { get }
+}
+
+extension AgentHarness {
+    var submitClock: SubmitClock {
+        (self as? ClockedHarness)?.clock ?? .main
+    }
+}
+
 /// How a host recognises that an automated prompt was actually taken.
 ///
 /// Supplied by the host rather than resolved here, because nothing observable
@@ -351,9 +374,7 @@ extension TerminalBackend {
                     return
                 }
 
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + harness.inputPacingDelay
-                ) {
+                harness.submitClock.after(harness.inputPacingDelay) {
                     guard isAlive() else {
                         SessionSubmit.log("  session gone before the submit")
                         then?()
@@ -414,7 +435,7 @@ extension TerminalBackend {
         }
         let remaining = retriesLeft ?? harness.maxSubmitRetries
         awaitAcceptance(
-            deadline: Date() + harness.submitVerifyTimeout,
+            deadline: harness.submitClock.now() + harness.submitVerifyTimeout,
             harness: harness,
             verification: verification
         ) { [weak self] accepted in
@@ -443,8 +464,8 @@ extension TerminalBackend {
             if retry == .resubmit, remaining > 0 {
                 SessionSubmit.log(
                     "  unconfirmed — pressing submit again (\(remaining) left)")
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + harness.inputPacingDelay
+                harness.submitClock.after(
+                    harness.inputPacingDelay
                 ) { [weak self] in
                     guard let self, verification.isAlive() else {
                         outcome?(.abandoned)
@@ -480,7 +501,7 @@ extension TerminalBackend {
                         format: "  unconfirmed — watching %.1fs more", rest))
             }
             self.awaitAcceptance(
-                deadline: Date() + rest,
+                deadline: harness.submitClock.now() + rest,
                 harness: harness,
                 verification: verification
             ) { accepted in
@@ -511,12 +532,12 @@ extension TerminalBackend {
             completion(true)
             return
         }
-        guard Date() < deadline else {
+        guard harness.submitClock.now() < deadline else {
             completion(false)
             return
         }
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + harness.submitVerifyPollInterval
+        harness.submitClock.after(
+            harness.submitVerifyPollInterval
         ) { [weak self] in
             // A session that dies mid-poll, or a backend that goes away under
             // one, completes rather than stopping where it stands. Abandoning
@@ -566,7 +587,8 @@ extension TerminalBackend {
         }
         SessionSubmit.log("  waiting for the kitty protocol…")
         waitForKittyKeyboard(
-            deadline: Date() + harness.inputReadinessTimeout, harness: harness
+            deadline: harness.submitClock.now() + harness.inputReadinessTimeout,
+            harness: harness
         ) {
             [weak self] ready in
             self?.send(bytes: bytes)
@@ -600,7 +622,7 @@ extension TerminalBackend {
         harness: AgentHarness, _ body: @escaping (Bool) -> Void
     ) {
         waitForInputReady(
-            deadline: Date() + harness.inputReadinessTimeout,
+            deadline: harness.submitClock.now() + harness.inputReadinessTimeout,
             harness: harness, body)
     }
 
@@ -620,12 +642,12 @@ extension TerminalBackend {
             completion(true)
             return
         }
-        guard Date() < deadline else {
+        guard harness.submitClock.now() < deadline else {
             completion(false)
             return
         }
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + harness.readinessPollInterval
+        harness.submitClock.after(
+            harness.readinessPollInterval
         ) { [weak self] in
             guard let self else { return }
             self.waitForKittyKeyboard(
@@ -673,12 +695,12 @@ extension TerminalBackend {
             completion(true)
             return
         }
-        guard Date() < deadline else {
+        guard harness.submitClock.now() < deadline else {
             completion(false)
             return
         }
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + harness.readinessPollInterval
+        harness.submitClock.after(
+            harness.readinessPollInterval
         ) { [weak self] in
             guard let self else { return }
             self.waitForInputReady(

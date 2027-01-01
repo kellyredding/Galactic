@@ -43,16 +43,23 @@ final class ReaderRecoveryTests: XCTestCase {
         await eval(view, "document.body ? document.body.innerText : ''")
     }
 
-    /// Waits up to five seconds for `js` to answer `expected`.
+    /// Waits for `js` to answer `expected`.
     private func waitFor(
         _ view: WKWebView, _ js: String, toContain expected: String
     ) async -> Bool {
-        let end = Date().addingTimeInterval(5)
+        let end = Date().addingTimeInterval(ChildWait.limit)
         while Date() < end {
             if await eval(view, js).contains(expected) { return true }
             settle(0.05)
         }
         return false
+    }
+
+    /// Waits for `view` to have no load under way.
+    private func rest(_ view: WKWebView) {
+        let end = Date().addingTimeInterval(ChildWait.limit)
+        while view.isLoading, Date() < end { settle(0.01) }
+        XCTAssertFalse(view.isLoading, "the load never ended")
     }
 
     /// A page loaded as a reader loads one: its coordinator is the navigation
@@ -73,12 +80,19 @@ final class ReaderRecoveryTests: XCTestCase {
 
     // MARK: - Reload
 
+    /// Reloads, and waits for the reload to end, whatever came of it.
+    private func reload(_ view: WKWebView) {
+        rest(view)
+        XCTAssertNotNil(view.reload())
+        XCTAssertTrue(view.isLoading, "the reload never started")
+        rest(view)
+    }
+
     func testWebKitBlanksAPageWithNoBaseOnReload() async {
         let coordinator = reader(baseURL: nil).makeCoordinator()
         let view = await loaded("<p>bare page</p>", baseURL: nil, coordinator: coordinator)
 
-        view.reload()
-        settle(1.0)
+        reload(view)
 
         let text = await text(view)
         XCTAssertFalse(text.contains("bare page"), "the premise moved: WebKit kept the page")
@@ -99,8 +113,7 @@ final class ReaderRecoveryTests: XCTestCase {
             "<p>reader page</p>", baseURL: ReaderHostView.fallbackBaseURL, coordinator: coordinator
         )
 
-        view.reload()
-        settle(1.0)
+        reload(view)
 
         let text = await text(view)
         XCTAssertTrue(text.contains("reader page"), "Reload blanked the reader")
@@ -150,8 +163,14 @@ final class ReaderRecoveryTests: XCTestCase {
         let coordinator = reader(baseURL: nil).makeCoordinator()
         let view = await loaded("<p>stale page</p>", baseURL: nil, coordinator: coordinator)
 
+        rest(view)
         coordinator.webViewWebContentProcessDidTerminate(view)
-        settle(0.3)
+        // `isLoading` is true as soon as a load is asked for; the turn catches
+        // one put off to the main queue.
+        await withCheckedContinuation { next in
+            DispatchQueue.main.async { next.resume() }
+        }
+        XCTAssertFalse(view.isLoading, "something was loaded into the view")
 
         let text = await text(view)
         XCTAssertTrue(text.contains("stale page"))

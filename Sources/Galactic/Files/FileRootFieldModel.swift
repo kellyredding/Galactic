@@ -40,6 +40,13 @@ public final class FileRootFieldModel: ObservableObject {
     var cache: (parent: String, children: [String])?
     private var loadingParent: String?
 
+    /// Replaced by a test, to choose which of two reads lands second.
+    var listChildren: @Sendable (String) -> [String] = {
+        FileDirectoryReader.childDirectories(of: $0)
+    }
+    /// The read begun last, which a test waits for.
+    private(set) var lastRead: Task<Void, Never>?
+
     public init(
         route: @escaping () -> URL? = { nil },
         onCommit: @escaping (URL) -> Void = { _ in }
@@ -174,7 +181,7 @@ public final class FileRootFieldModel: ObservableObject {
 
     @discardableResult
     private func readChildren(of parent: String) -> [String] {
-        let children = FileDirectoryReader.childDirectories(of: parent)
+        let children = listChildren(parent)
         cache = (parent, children)
         return children
     }
@@ -205,9 +212,10 @@ public final class FileRootFieldModel: ObservableObject {
         guard loadingParent != parent else { return }
         loadingParent = parent
         let route = routePath
-        Task { [weak self] in
+        let list = listChildren
+        lastRead = Task { [weak self] in
             let children = await Task.detached(priority: .userInitiated) {
-                FileDirectoryReader.childDirectories(of: parent)
+                list(parent)
             }.value
             guard let self, self.isEditing else { return }
             // Only this read's own claim is released. Clearing it outright let

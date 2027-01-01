@@ -12,13 +12,12 @@ import XCTest
 /// these pin the two ways that lateness can be mishandled.
 final class SubmitVerificationTests: XCTestCase {
 
-    /// Drive acceptance on a clock the test controls rather than a real hook.
+    /// Drive acceptance by hand rather than through a real hook.
     private final class Agent {
         var accepted = false
         var alive = true
         var turnRunning = false
 
-        // Held strongly: a case's watch can outlive it, into the next one.
         var verification: SubmitVerification {
             SubmitVerification(
                 isAccepted: { self.accepted },
@@ -36,43 +35,27 @@ final class SubmitVerificationTests: XCTestCase {
         }
     }
 
-    /// Shipped timings unless a case says otherwise.
-    private let harness = StubHarness()
+    private let clock = ManualClock()
 
-    /// Let the poll run for a while in real time. The bound under test is
-    /// `submitVerifyTimeout`; these waits are in poll intervals.
-    private func settle(_ turns: Int) {
-        for _ in 0..<turns {
-            let done = expectation(description: "poll turn")
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + SessionSubmit.submitVerifyPollInterval
-            ) { done.fulfill() }
-            wait(for: [done], timeout: 2)
-        }
-    }
+    /// Shipped timings unless a case says otherwise.
+    private lazy var harness = StubHarness(on: clock)
 
     /// Run past a shortened verification bound and return the harness used.
     private func pastTheBound(
         _ configure: (StubHarness, StubBackend) -> Void
     ) -> StubBackend {
-        let quick = StubHarness.quick()
+        let quick = StubHarness.quick(on: clock)
         // A bare carriage return, so the resubmit inside a retry takes the
         // path that needs no keyboard protocol and the test is not timing
         // against a kitty wait it does not care about.
         quick.bytes = [0x0D]
         // One retry, so the count of presses is decided by the policy rather
-        // than by how many shortened rounds happen to fit in the window. At
-        // the shipped ceiling of two, a second press lands within a
-        // millisecond of the observation deadline and the assertion races.
+        // than by how many shortened rounds happen to fit in the window.
         quick.retries = 1
         let backend = StubBackend()
         configure(quick, backend)
 
-        let past = expectation(description: "past the bound")
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + quick.verifyTimeout + 0.3
-        ) { past.fulfill() }
-        wait(for: [past], timeout: quick.verifyTimeout + 2)
+        clock.advance(by: quick.verifyTimeout + 0.3)
         return backend
     }
 
@@ -85,7 +68,7 @@ final class SubmitVerificationTests: XCTestCase {
         backend.verifySubmission(
             harness: harness, verification: nil
         )
-        settle(4)
+        clock.runToEnd()
         XCTAssertTrue(
             backend.written.isEmpty && backend.bytesWritten.isEmpty,
             "opting out must not type or press anything"
@@ -102,7 +85,7 @@ final class SubmitVerificationTests: XCTestCase {
         backend.verifySubmission(
             harness: harness, verification: agent.verification
         )
-        settle(4)
+        clock.runToEnd()
         XCTAssertTrue(
             backend.bytesWritten.isEmpty,
             "a prompt the agent confirmed must not be submitted again"
@@ -117,13 +100,13 @@ final class SubmitVerificationTests: XCTestCase {
         backend.verifySubmission(
             harness: harness, verification: agent.verification
         )
-        settle(2)
+        clock.advance(by: harness.verifyTimeout - 0.1)
         XCTAssertTrue(
             backend.bytesWritten.isEmpty, "still waiting, so nothing pressed yet"
         )
 
         agent.accepted = true
-        settle(3)
+        clock.runToEnd()
         XCTAssertTrue(
             backend.bytesWritten.isEmpty,
             "confirmation after a delay is still confirmation"
@@ -225,69 +208,66 @@ final class SubmitVerificationTests: XCTestCase {
 
     // MARK: - A press held while a turn runs
 
-    /// Watches a just-typed prompt to its verdict, at the default ladder of two
-    /// presses and three rounds.
-    private func watch(
-        _ agent: Agent, pacing: TimeInterval? = nil, whileWaiting: () -> Void
-    ) -> (backend: StubBackend, outcome: SubmitOutcome?, after: TimeInterval) {
-        let quick = StubHarness.quick()
-        quick.bytes = [0x0D]
-        if let pacing { quick.pacing = pacing }
+    /// What a watch made of a just-typed prompt.
+    private final class Watched {
         let backend = StubBackend()
-        let started = Date()
-        var result: SubmitOutcome?
-        var after: TimeInterval = 0
-        let done = expectation(description: "reported")
-        backend.verifySubmission(
-            harness: quick,
-            verification: agent.holdingVerification,
-            outcome: {
-                result = $0
-                after = Date().timeIntervalSince(started)
-                done.fulfill()
-            })
-        whileWaiting()
-        wait(for: [done], timeout: 15)
-        return (backend, result, after)
+        var outcome: SubmitOutcome?
     }
 
-    private func later(_ seconds: TimeInterval, _ act: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: act)
+    /// Watches a just-typed prompt, at the default ladder of two presses and
+    /// three rounds.
+    private func watch(
+        _ agent: Agent, pacing: TimeInterval? = nil
+    ) -> Watched {
+        let quick = StubHarness.quick(on: clock)
+        quick.bytes = [0x0D]
+        if let pacing { quick.pacing = pacing }
+        let watched = Watched()
+        watched.backend.verifySubmission(
+            harness: quick,
+            verification: agent.holdingVerification,
+            outcome: { watched.outcome = $0 })
+        return watched
     }
 
     /// The turn starts in the pause before the first extra press: the check is
     /// read as the press goes out, not when it was decided on.
     func testATurnStartingAfterTypingGetsNoExtraPress() {
         let agent = Agent()
-        // Decided on at about 0.2s, pressed half a second after that.
-        let watched = watch(agent, pacing: 0.5) {
-            later(0.5) { agent.turnRunning = true }
-        }
+        // Decided on at 0.2s, pressed half a second after that.
+        let watched = watch(agent, pacing: 0.5)
+        clock.advance(by: 0.5)
+        agent.turnRunning = true
+        clock.runToEnd()
         XCTAssertEqual(watched.backend.bytesWritten, [])
+        XCTAssertEqual(watched.outcome, .unconfirmed)
     }
 
     /// 0.2s, two presses of 0.3s each, then two more rounds of three.
     func testWithPressesHeldTheMarkStillComesAtTheFullTotal() {
         let agent = Agent()
         agent.turnRunning = true
-        let watched = watch(agent) {}
+        let watched = watch(agent)
+        clock.advance(by: 2.55)
+        XCTAssertNil(watched.outcome, "marked before the full total")
+        clock.advance(by: 0.1)
         XCTAssertEqual(watched.outcome, .unconfirmed)
-        XCTAssertGreaterThanOrEqual(watched.after, 2.6)
-        XCTAssertLessThan(watched.after, 4.6)
     }
 
     func testASignWhilePressesAreHeldIsAccepted() {
         let agent = Agent()
         agent.turnRunning = true
-        let watched = watch(agent) {
-            later(1.5) { agent.accepted = true }
-        }
+        let watched = watch(agent)
+        clock.advance(by: 1.5)
+        agent.accepted = true
+        clock.runToEnd()
         XCTAssertEqual(watched.outcome, .accepted)
         XCTAssertEqual(watched.backend.bytesWritten, [])
     }
 
     func testWithNoTurnRunningSubmitIsPressedAsBefore() {
-        let watched = watch(Agent()) {}
+        let watched = watch(Agent())
+        clock.runToEnd()
         XCTAssertEqual(watched.backend.bytesWritten, [[0x0D], [0x0D]])
         XCTAssertEqual(watched.outcome, .unconfirmed)
     }
@@ -301,10 +281,57 @@ final class SubmitVerificationTests: XCTestCase {
         backend.verifySubmission(
             harness: harness, verification: agent.verification
         )
-        settle(4)
+        clock.runToEnd()
         XCTAssertTrue(
             backend.bytesWritten.isEmpty,
             "a session that has gone away must not be retried into"
         )
+    }
+
+    // MARK: - The main queue
+
+    /// A shipped harness brings no clock, so it polls on the main queue.
+    func testAHarnessWithNoClockOfItsOwnPollsOnTheMainQueue() {
+        let backend = StubBackend()
+        var asked = 0
+        var reported: SubmitOutcome?
+        let done = expectation(description: "reported")
+
+        backend.verifySubmission(
+            harness: ClaudeCodeHarness(),
+            verification: SubmitVerification(
+                isAccepted: {
+                    asked += 1
+                    return asked > 1
+                },
+                isAlive: { true }),
+            outcome: {
+                reported = $0
+                done.fulfill()
+            })
+
+        XCTAssertEqual(asked, 1, "the next look waits its turn on the queue")
+        wait(for: [done], timeout: ChildWait.limit)
+        XCTAssertEqual(reported, .accepted)
+    }
+
+    /// The bound runs out by the machine's clock, not only a test's.
+    func testAWaitOnTheMainQueueGivesUpByItself() {
+        let quick = StubHarness.quick()
+        quick.retries = 0
+        let backend = StubBackend()
+        let agent = Agent()
+        var reported: SubmitOutcome?
+        let done = expectation(description: "reported")
+
+        backend.verifySubmission(
+            harness: quick, verification: agent.verification, watchRounds: 1,
+            outcome: {
+                reported = $0
+                done.fulfill()
+            })
+
+        wait(for: [done], timeout: ChildWait.limit)
+        XCTAssertEqual(reported, .unconfirmed)
     }
 }

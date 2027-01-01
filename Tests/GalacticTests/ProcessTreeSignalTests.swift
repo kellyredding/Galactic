@@ -3,7 +3,7 @@ import XCTest
 
 /// What a terminal's child started dies with it.
 ///
-/// Each case spawns `/bin/sh` leading a group of its own, as forkpty makes a
+/// Each case spawns `/bin/dash` leading a group of its own, as forkpty makes a
 /// terminal's child, with a `sleep` under it standing in for a process the
 /// child started in that group.
 final class ProcessTreeSignalTests: XCTestCase {
@@ -139,12 +139,12 @@ final class ProcessTreeSignalTests: XCTestCase {
             posix_spawnattr_setpgroup(&attr, 0)
         }
 
-        let args = ["/bin/sh", "-c", script]
+        let args = ["/bin/dash", "-c", script]
         var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
 
         var pid: pid_t = 0
-        let result = posix_spawn(&pid, "/bin/sh", nil, &attr, &argv, environ)
+        let result = posix_spawn(&pid, "/bin/dash", nil, &attr, &argv, environ)
         guard result == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(result))
         }

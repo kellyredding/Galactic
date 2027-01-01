@@ -71,7 +71,8 @@ public final class FileSearchEngine {
     public private(set) var isSearching = false
 
     private var listing: FileListing?
-    private var task: Task<Void, Never>?
+    /// Read by tests, to wait for the reading of files to end.
+    private(set) var task: Task<Void, Never>?
     private var cancellation = FileMatcher.Cancellation()
     private var onProgress: (Progress) -> Void = { _ in }
 

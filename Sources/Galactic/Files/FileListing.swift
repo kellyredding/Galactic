@@ -10,6 +10,13 @@ import os
 final class FileListing {
     enum Reading { case none, top, named, everything }
 
+    /// The entries a worker gathers before they're a piece, and the bytes of a
+    /// folder one system call reads.
+    struct Sizes: Equatable, Sendable {
+        var piece = 16_384
+        var buffer = 128 * 1024
+    }
+
     let root: String  // canonical
     let skipped: Set<String>
     private(set) var slices: [FileMatcher.Slice] = []
@@ -27,12 +34,15 @@ final class FileListing {
     private var readNumber = 0
     private var named: [String] = []
 
-    /// `skipping` and `timeLimit` are for tests.
-    init(root: URL, skipping: Set<String>? = nil, timeLimit: TimeInterval = 2) {
+    /// `skipping`, `timeLimit` and `sizes` are for tests.
+    init(
+        root: URL, skipping: Set<String>? = nil, timeLimit: TimeInterval = 2,
+        sizes: Sizes = Sizes()
+    ) {
         self.root = FilePaths.canonical(root)
         self.skipped = skipping ?? SkippedFolders.list(forRoot: root)
         self.timeLimit = timeLimit
-        walk = FolderWalk(root: self.root, skipping: skipped)
+        walk = FolderWalk(root: self.root, skipping: skipped, sizes: sizes)
     }
 
     /// A dropped listing has nothing left to read for.
@@ -153,20 +163,19 @@ private final class FolderWalk: @unchecked Sendable {
 
     private static let workers = min(
         8, max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
-    private static let pieceSize = 16_384
-    private static let bufferSize = 128 * 1024
-
     private let root: String
     private let skipped: Set<String>
+    private let sizes: FileListing.Sizes
     /// Relative paths. The empty one is the root itself.
     private var unread = [""]
     private var levelsRead = 0
     /// Folders reached through a link, and the root: the only way to loop.
     private let visited: OSAllocatedUnfairLock<Set<DeviceInode>>
 
-    init(root: String, skipping: Set<String>) {
+    init(root: String, skipping: Set<String>, sizes: FileListing.Sizes) {
         self.root = root
         skipped = skipping
+        self.sizes = sizes
         visited = OSAllocatedUnfairLock(
             initialState: Set([DeviceInode(path: root)].compactMap { $0 }))
     }
@@ -246,7 +255,7 @@ private final class FolderWalk: @unchecked Sendable {
                 return all[number]
             }
             let buffer = UnsafeMutableRawPointer.allocate(
-                byteCount: Self.bufferSize, alignment: 8)
+                byteCount: sizes.buffer, alignment: 8)
             defer { buffer.deallocate() }
 
             repeat {
@@ -261,7 +270,7 @@ private final class FolderWalk: @unchecked Sendable {
                 list(level[index], into: &worker, buffer: buffer)
                 // A full writer becomes a piece at once, so a long level
                 // shows progress.
-                guard worker.writer.count >= Self.pieceSize else { continue }
+                guard worker.writer.count >= sizes.piece else { continue }
                 let piece = worker.writer.finish(root: root)
                 worker.writer = FileCorpusWriter()
                 let due = outbox.withLock { box -> [FileCorpus] in
@@ -320,7 +329,7 @@ private final class FolderWalk: @unchecked Sendable {
 
         while true {
             let returned = getattrlistbulk(
-                descriptor, &request, buffer, Self.bufferSize,
+                descriptor, &request, buffer, sizes.buffer,
                 UInt64(FSOPT_PACK_INVAL_ATTRS)
             )
             if returned <= 0 { break }

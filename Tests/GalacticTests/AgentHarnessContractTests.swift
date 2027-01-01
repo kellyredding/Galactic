@@ -128,7 +128,8 @@ final class AgentHarnessContractTests: XCTestCase {
 
     /// Whatever the harness, a retry presses submit and writes no text.
     func testAnUnconfirmedPromptIsResubmittedNotRetyped() {
-        let quick = StubHarness.quick()
+        let clock = ManualClock()
+        let quick = StubHarness.quick(on: clock)
         quick.bytes = [0x0D]
         let backend = StubBackend()
         let agent = Agent()
@@ -137,11 +138,7 @@ final class AgentHarnessContractTests: XCTestCase {
             harness: quick, verification: agent.verification
         )
 
-        let past = expectation(description: "past the bound")
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + quick.verifyTimeout + 0.3
-        ) { past.fulfill() }
-        wait(for: [past], timeout: quick.verifyTimeout + 2)
+        clock.advance(by: quick.verifyTimeout + 0.3)
 
         XCTAssertTrue(
             backend.written.isEmpty,
@@ -153,7 +150,7 @@ final class AgentHarnessContractTests: XCTestCase {
         )
     }
 
-    /// Drive acceptance on a clock the test controls.
+    /// Drive acceptance by hand.
     private final class Agent {
         var accepted = false
         var alive = true

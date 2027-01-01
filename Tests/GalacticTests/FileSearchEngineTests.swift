@@ -94,6 +94,22 @@ final class FileSearchEngineTests: XCTestCase {
         engine.makeListing = { FileListing(root: $0, timeLimit: 0) }
     }
 
+    /// Fulfilled when `listing` rests, after the engine has answered that and
+    /// then `afterwards` has run. Call it once the search has started.
+    private func rested(
+        _ listing: FileListing, afterwards: @escaping () -> Void = {}
+    ) -> XCTestExpectation {
+        let rested = expectation(description: "the listing rests")
+        let engineChange = listing.onChange
+        listing.onChange = { [weak listing] in
+            engineChange()
+            guard listing?.reading == FileListing.Reading.none else { return }
+            afterwards()
+            rested.fulfill()
+        }
+        return rested
+    }
+
     /// A slice naming these files, whether or not they exist.
     private func slice(naming paths: [String]) -> FileMatcher.Slice {
         var writer = FileCorpusWriter()
@@ -445,17 +461,12 @@ final class FileSearchEngineTests: XCTestCase {
         XCTAssertEqual(listing.reading, .top, "still listing")
         let reported = progress.count
 
-        // The engine's own handler still runs, ahead of the wait's.
-        let rested = expectation(description: "the listing rests")
-        let engineChange = listing.onChange
-        listing.onChange = { [weak listing] in
-            engineChange()
-            if listing?.reading == FileListing.Reading.none { rested.fulfill() }
-        }
+        let rested = rested(listing)
         engine.cancel()
         XCTAssertFalse(engine.isSearching)
-        await fulfillment(of: [rested], timeout: 60)
-        try await Task.sleep(nanoseconds: 300_000_000)
+        await fulfillment(of: [rested], timeout: ChildWait.limit)
+        // A read of files started by the listing resting would be here.
+        await engine.task?.value
 
         XCTAssertEqual(delivered, 0)
         XCTAssertEqual(progress.count, reported)
@@ -466,6 +477,7 @@ final class FileSearchEngineTests: XCTestCase {
             try write("f\(i).txt", "needle\n")
         }
         var delivered = 0
+        var reading: Task<Void, Never>?
         let cancelled = expectation(description: "cancelled while reading")
 
         engine.search(
@@ -473,13 +485,15 @@ final class FileSearchEngineTests: XCTestCase {
             root: root,
             onProgress: { [weak self] progress in
                 guard case .reading = progress else { return }
+                reading = self?.engine.task
                 self?.engine.cancel()
                 cancelled.fulfill()
             },
             onFinished: { _ in delivered += 1 }
         )
-        await fulfillment(of: [cancelled], timeout: 60)
-        try await Task.sleep(nanoseconds: 300_000_000)
+        await fulfillment(of: [cancelled], timeout: ChildWait.limit)
+        let stopped = try XCTUnwrap(reading)
+        await stopped.value
 
         XCTAssertEqual(
             delivered, 0, "a cancelled run must not land on its caller"
@@ -490,18 +504,32 @@ final class FileSearchEngineTests: XCTestCase {
         try write("a.txt", "alpha\n")
         try write("b.txt", "beta\n")
 
+        // Held, or the superseded listing is dropped and never rests.
+        var made: [FileListing] = []
+        engine.makeListing = {
+            let listing = FileListing(root: $0)
+            made.append(listing)
+            return listing
+        }
         var landed: [String] = []
-        func run(_ text: String) {
+        var resting: [XCTestExpectation] = []
+        var reads: [Task<Void, Never>] = []
+        func run(_ text: String) throws {
             engine.search(
                 query: query(text),
                 root: root,
                 onFinished: { landed.append($0.query.text) }
             )
+            resting.append(
+                rested(try XCTUnwrap(made.last)) { [unowned self] in
+                    if let read = engine.task { reads.append(read) }
+                })
         }
 
-        run("alpha")
-        run("beta")
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try run("alpha")
+        try run("beta")
+        await fulfillment(of: resting, timeout: ChildWait.limit)
+        for read in reads { await read.value }
 
         XCTAssertEqual(
             landed, ["beta"],
