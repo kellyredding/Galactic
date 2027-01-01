@@ -70,4 +70,53 @@ final class HistoryArrowButtonsTests: XCTestCase {
             XCTAssertEqual("\(buttons.forwardGlyph.ink)", forward ? full : dim)
         }
     }
+
+    /// `colorSchemeContrast` is read only, so SwiftUI's underscored key sets it.
+    func testTheArrowsAreDrawnAsByHandADisabledOneGrayWithIncreaseContrastOnToo() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            for contrast in [ColorSchemeContrast.standard, .increased] {
+                for (back, forward) in [(true, false), (false, true)] {
+                    let arrows = buttons(back: back, forward: forward)
+                    let drawn = try picture(of: arrows.environment(\._colorSchemeContrast, contrast), scheme)
+                    let hand = ArrowsByHand(back: back, forward: forward)
+                    let byHand = try picture(of: hand.environment(\._colorSchemeContrast, contrast), scheme)
+
+                    XCTAssertLessThanOrEqual(
+                        try drawn.levelsApart(from: byHand), 1, "\(back) \(forward) \(scheme) \(contrast)"
+                    )
+                }
+            }
+        }
+    }
+
+    private func picture(of view: some View, _ scheme: ColorScheme) throws -> NSBitmapImageRep {
+        let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+    }
+
+    /// The arrows drawn by hand, to hold their look still.
+    private struct ArrowsByHand: View {
+        let back: Bool
+        let forward: Bool
+
+        var body: some View {
+            HStack(spacing: 2) {
+                arrow("chevron.backward", isEnabled: back)
+                arrow("chevron.forward", isEnabled: forward)
+            }
+        }
+
+        private func arrow(_ symbolName: String, isEnabled: Bool) -> some View {
+            Button {} label: {
+                Image(systemName: symbolName)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(isEnabled ? HierarchicalShapeStyle.primary : .tertiary)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!isEnabled)
+        }
+    }
 }
