@@ -104,16 +104,13 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         var code = codeBlock.code
         if code.hasSuffix("\n") { code.removeLast() }
 
-        let style = blockStyle()
-        style.firstLineHeadIndent = 16
-        style.headIndent = 16
-        return NSAttributedString(string: code, attributes: [
+        let text = NSAttributedString(string: code, attributes: [
             .font: NSFont.monospacedSystemFont(
                 ofSize: bodyFont.pointSize, weight: .regular
             ),
             .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: style,
         ])
+        return linesStyled(text, spacing: 0, indent: 16)
     }
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> NSAttributedString {
@@ -462,9 +459,11 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         return out
     }
 
-    private func blockStyle() -> NSMutableParagraphStyle {
+    private func blockStyle(indent: CGFloat = 0) -> NSMutableParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.paragraphSpacing = 8
+        style.firstLineHeadIndent = indent
+        style.headIndent = indent
         return style
     }
 
@@ -481,9 +480,10 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     /// them, and a block's own after the last.
     private func linesStyled(
         _ text: NSAttributedString,
-        spacing: CGFloat
+        spacing: CGFloat,
+        indent: CGFloat = 0
     ) -> NSAttributedString {
-        let within = blockStyle()
+        let within = blockStyle(indent: indent)
         within.paragraphSpacing = spacing
         let out = NSMutableAttributedString(
             attributedString: paragraphStyled(text, style: within)
@@ -491,7 +491,7 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         let end = NSRange(location: max(0, out.length - 1), length: 0)
         out.addAttribute(
             .paragraphStyle,
-            value: blockStyle(),
+            value: blockStyle(indent: indent),
             range: (out.string as NSString).paragraphRange(for: end)
         )
         return out

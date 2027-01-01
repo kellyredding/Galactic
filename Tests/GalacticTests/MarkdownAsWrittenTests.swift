@@ -262,6 +262,51 @@ final class MarkdownAsWrittenTests: XCTestCase {
         }
     }
 
+    func testACodeBlocksLinesAreOneIndentedBlockInTheCodeFont() {
+        let body = NSFont.systemFont(ofSize: 13)
+        let code = "if a {\n\n    b()\n}"
+        let rendered = MarkdownAttributedText.attributed(
+            "```\n\(code)\n```\n\nend", bodyFont: body
+        )
+        XCTAssertEqual(rendered.string, "\(code)\nend")
+        let lines = lineStyles(of: rendered)
+        XCTAssertEqual(lines.map(\.paragraphSpacing), [0, 0, 0, 8, 8])
+        XCTAssertEqual(lines.map(\.firstLineHeadIndent), [16, 16, 16, 16, 0])
+        XCTAssertEqual(lines.map(\.headIndent), [16, 16, 16, 16, 0])
+        rendered.enumerateAttribute(
+            .font, in: NSRange(location: 0, length: (code as NSString).length)
+        ) { value, _, _ in
+            XCTAssertEqual(
+                value as? NSFont,
+                NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+            )
+        }
+    }
+
+    func testACodeBlockOfOneLineOrHeldByAnotherKeepsItsStyle() {
+        // Each line's spacing, first line's indent and wrapped lines' indent.
+        for (source, expected) in [
+            ("```\na\n```", [[8, 16, 16]]),
+            ("- ```\n  a\n  b\n  ```", [[3, 18, 36], [3, 18, 36]]),
+            ("> ```\n> a\n> b\n> ```", [[8, 16, 16], [8, 16, 16]]),
+        ] as [(String, [[CGFloat]])] {
+            let lines = lineStyles(of: MarkdownAttributedText.attributed(source))
+            XCTAssertEqual(
+                lines.map {
+                    [$0.paragraphSpacing, $0.firstLineHeadIndent, $0.headIndent]
+                },
+                expected, source
+            )
+        }
+    }
+
+    func testAnEmptyCodeBlockAddsNoLine() {
+        assertRenders([
+            Case("between paragraphs", "a\n\n```\n```\n\nb", "a\nb"),
+            Case("alone, it shows as typed", "```\n```", "```\n```"),
+        ])
+    }
+
     func testATableOrAnHTMLBlockIsIndentedWithWhatHoldsIt() {
         for (source, first, rest) in [
             ("- a\n\n  | b |\n  |---|\n  | 1 |", 18, 36),
