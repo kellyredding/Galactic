@@ -62,4 +62,22 @@ final class GalacticChromePublicSurfaceTests: XCTestCase {
         let show: () -> Void = controller.show
         XCTAssertNotNil(show)
     }
+
+    @MainActor
+    func testTheWindowPlacementPiecesAreMadeFromOutside() throws {
+        _ = NSApplication.shared
+        let scratch = try ScratchDefaults()
+        defer { scratch.discard() }
+        var saved = SavedWindow(frame: .zero, screenName: "", screenFrame: .zero)
+        saved.frame = CGRect(x: 10, y: 10, width: 800, height: 600)
+        saved.screenName = "Built-in"
+        saved.screenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        saved.save(to: scratch.defaults)
+        XCTAssertEqual(SavedWindow.load(from: scratch.defaults), saved)
+
+        let window = NSWindow()
+        _ = SavedWindow(window)
+        WindowPlacement.restore(window, to: nil, minSize: window.minSize)
+        XCTAssertNotNil(SavedWindowWatcher(window: window) { _ in })
+    }
 }

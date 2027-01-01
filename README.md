@@ -177,6 +177,14 @@ adds that import itself: `Galactic` doesn't re-export it.
 - `ThemePreference` / `AppearanceSettings` — the system, light or
   dark choice, saved in `UserDefaults` and applied to the whole
   app.
+- `SavedWindow` / `WindowPlacement` — where a window was left,
+  and where it opens on the screens connected now: scaled to its
+  screen, then kept inside it. `WindowPlacement.restore` does that
+  to an `NSWindow`. Keeping the value is the app's choice;
+  `SavedWindow.load(from:)` and `save(to:)` keep it in
+  `UserDefaults`.
+- `SavedWindowWatcher` — hands the app a new `SavedWindow` as one
+  window moves or resizes. Make it after the restore.
 
 ### Engine
 
