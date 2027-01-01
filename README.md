@@ -151,6 +151,33 @@ if let snapshot = backend.captureScrollbackSnapshot() {
 
 ## Public Surface
 
+### GalacticChrome
+
+A second library in this package: window pieces with no terminal
+in them. The library's own code depends on nothing, so an app can
+take it without `Galactic`. An app that adds it still downloads
+Galactic's other packages, without building them. To add it to a
+target:
+
+```swift
+.product(name: "GalacticChrome", package: "Galactic")
+```
+
+Then `import GalacticChrome`. An app that uses a settings card
+adds that import itself: `Galactic` doesn't re-export it.
+
+- `SettingsCard` / `SettingsRow` — a titled group of settings, and
+  a label with its control.
+- `SettingsWindowController` — an app-modal Settings window that
+  Escape closes and that takes its content's height.
+- `SettingsTabItem` / `SettingsTabStrip` / `SettingsTabButton` —
+  the row of icon tabs across its top.
+- `SettingsNumberRow` / `NumberStep` — a number field with its unit
+  and stepper, and what a step does to the text.
+- `ThemePreference` / `AppearanceSettings` — the system, light or
+  dark choice, saved in `UserDefaults` and applied to the whole
+  app.
+
 ### Engine
 
 - `TerminalBackend` — protocol the host addresses. Encapsulates

@@ -560,9 +560,5 @@ final class GalacticPublicSurfaceTests: XCTestCase {
         // Unlike every other shared surface here, it is constructed from
         // nothing: the list belongs to no application.
         XCTAssertNotNil(SkippedFoldersSettingsView())
-
-        // Chrome a host can build its own rows from.
-        XCTAssertNotNil(SettingsCard(title: "Index") { EmptyView() })
-        XCTAssertNotNil(SettingsRow(label: "Root") { EmptyView() })
     }
 }

@@ -229,9 +229,11 @@ Then resolve and rebuild.
 Almost always a missing `public` modifier on a type, property,
 method, or protocol member that the consumer reaches but the package
 tests don't. The visibility audit doc lives implicitly in
-`Tests/GalacticTests/GalacticPublicSurfaceTests.swift` — add a test
-that touches the missing symbol so the regression is caught at the
-package boundary next time.
+`Tests/GalacticTests/GalacticPublicSurfaceTests.swift`, and for
+`GalacticChrome` in
+`Tests/GalacticChromeTests/GalacticChromePublicSurfaceTests.swift`
+— add a test that touches the missing symbol so the regression is
+caught at the package boundary next time.
 
 ### Bumping SwiftTerm breaks consumer rendering even though `swift test` passes
 

@@ -1,3 +1,4 @@
+import GalacticChrome
 import SwiftUI
 
 /// The folder names a search skips, as a card a host drops into its settings.

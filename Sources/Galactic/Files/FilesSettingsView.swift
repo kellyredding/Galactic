@@ -1,3 +1,4 @@
+import GalacticChrome
 import SwiftUI
 
 /// The Files surface's own settings, minus the application.

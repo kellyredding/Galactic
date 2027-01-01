@@ -13,6 +13,10 @@ let package = Package(
             name: "Galactic",
             targets: ["Galactic"]
         ),
+        .library(
+            name: "GalacticChrome",
+            targets: ["GalacticChrome"]
+        ),
     ],
     dependencies: [
         .package(
@@ -27,9 +31,12 @@ let package = Package(
         )
     ],
     targets: [
+        // Window pieces with no terminal in them, so it depends on nothing.
+        .target(name: "GalacticChrome"),
         .target(
             name: "Galactic",
             dependencies: [
+                "GalacticChrome",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "Markdown", package: "swift-markdown")
             ],
@@ -58,6 +65,10 @@ let package = Package(
             // processing would let the toolchain rewrite what the two sides
             // are supposed to agree on.
             resources: [.copy("Fixtures/text-entry-cases.json")]
+        ),
+        .testTarget(
+            name: "GalacticChromeTests",
+            dependencies: ["GalacticChrome"]
         ),
     ],
     swiftLanguageModes: [.v5]
