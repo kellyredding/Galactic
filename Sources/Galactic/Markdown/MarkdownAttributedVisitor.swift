@@ -60,9 +60,9 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
 
     let bodyFont: NSFont
 
-    /// How deep inside nested lists the walk currently is. Held rather than
-    /// derived, because a list item cannot see its own ancestry.
-    private var listDepth = 0
+    /// Where the next list's markers start: inside a list, where its text does.
+    /// Held rather than derived, because a list item cannot see its own ancestry.
+    private var listIndent: CGFloat = 18
 
     init(bodyFont: NSFont) {
         self.bodyFont = bodyFont
@@ -83,15 +83,15 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     }
 
     mutating func visitHeading(_ heading: Heading) -> NSAttributedString {
-        let text = NSMutableAttributedString(
-            attributedString: joinChildren(of: heading)
-        )
         let size = bodyFont.pointSize + headingBump(heading.level)
-        text.addAttribute(
-            .font,
-            value: NSFont.boldSystemFont(ofSize: size),
-            range: text.whole
-        )
+        let text = restyled(joinChildren(of: heading)) { font in
+            let bold = font.isFixedPitch
+                ? NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
+                : NSFont.boldSystemFont(ofSize: size)
+            return font.fontDescriptor.symbolicTraits.contains(.italic)
+                ? NSFontManager.shared.convert(bold, toHaveTrait: .italicFontMask)
+                : bold
+        }
         let style = blockStyle()
         style.paragraphSpacingBefore = 10
         style.paragraphSpacing = 4
@@ -133,22 +133,29 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     }
 
     mutating func visitUnorderedList(_ list: UnorderedList) -> NSAttributedString {
-        visitList(list, ordered: false)
+        visitList(list, start: nil)
     }
 
     mutating func visitOrderedList(_ list: OrderedList) -> NSAttributedString {
-        visitList(list, ordered: true)
+        visitList(list, start: Int(list.startIndex))
     }
 
+    /// `start` is an ordered list's first number, and nil for a bulleted one.
     private mutating func visitList(
         _ list: any ListItemContainer & Markup,
-        ordered: Bool
+        start: Int?
     ) -> NSAttributedString {
-        listDepth += 1
-        defer { listDepth -= 1 }
-
-        let indent = CGFloat(listDepth) * 18
-        let tab = indent + 18
+        let indent = listIndent
+        // A marker wider than its tab stop drops the text two lines, and
+        // `boundingRect` then measures short.
+        let widest = list.listItems.enumerated().map { offset, item -> CGFloat in
+            let words = marker(for: item, number: start.map { $0 + offset }).dropLast()
+            return (String(words) as NSString)
+                .size(withAttributes: [.font: bodyFont]).width
+        }.max() ?? 0
+        let tab = indent + max(18, ceil(widest) + 4)
+        listIndent = tab
+        defer { listIndent = indent }
 
         var rendered: [NSAttributedString] = []
         for (offset, item) in list.listItems.enumerated() {
@@ -161,7 +168,7 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
             ]
 
             let marker = NSAttributedString(
-                string: self.marker(for: item, ordered: ordered, at: offset),
+                string: self.marker(for: item, number: start.map { $0 + offset }),
                 attributes: [
                     .font: bodyFont,
                     .foregroundColor: NSColor.secondaryLabelColor,
@@ -183,20 +190,52 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         return joinBlocks(rendered)
     }
 
-    /// A checkbox where the source said so, otherwise a bullet or an ordinal.
-    ///
-    /// `checkbox` is answered by the parse. The flat-run form this replaced
-    /// could only look for the characters `[x] ` at the head of the text,
-    /// which cannot tell a task item from an item that starts with a bracket.
-    private func marker(
-        for item: ListItem, ordered: Bool, at offset: Int
-    ) -> String {
+    /// A bullet or an ordinal. A task's checkbox takes the bullet's place, and
+    /// stands beside an ordinal.
+    private func marker(for item: ListItem, number: Int?) -> String {
+        let box: String
         switch item.checkbox {
-        case .checked: return "☑\t"
-        case .unchecked: return "☐\t"
-        case .none: break
+        case .checked: box = "☑"
+        case .unchecked: box = "☐"
+        case .none: return number.map { "\($0).\t" } ?? "•\t"
         }
-        return ordered ? "\(offset + 1).\t" : "•\t"
+        return number.map { "\($0). \(box)\t" } ?? "\(box)\t"
+    }
+
+    mutating func visitTable(_ table: Markdown.Table) -> NSAttributedString {
+        let out = NSMutableAttributedString(
+            attributedString: restyled(tableRow(table.head.cells)) {
+                NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask)
+            }
+        )
+        // Not `joinBlocks`, which would drop a row whose only cell is empty.
+        for row in table.body.rows {
+            out.append(inline("\n", font: bodyFont))
+            out.append(tableRow(row.cells))
+        }
+        return linesStyled(out, spacing: 3)
+    }
+
+    private mutating func tableRow(
+        _ cells: some Sequence<Markdown.Table.Cell>
+    ) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for (column, cell) in cells.enumerated() {
+            if column > 0 { out.append(inline(" | ", font: bodyFont)) }
+            // The parse empties a lone `^`, reading it as part of the cell above.
+            out.append(cell.rowspan == 0
+                ? inline("^", font: bodyFont) : joinChildren(of: cell))
+        }
+        return out
+    }
+
+    /// Leaving HTML out would lose what was typed.
+    mutating func visitHTMLBlock(_ html: HTMLBlock) -> NSAttributedString {
+        var source = html.rawHTML
+        if source.hasSuffix("\n") { source.removeLast() }
+        return linesStyled(
+            linkingBareAddresses(in: source, of: html), spacing: 0
+        )
     }
 
     mutating func visitThematicBreak(_: ThematicBreak) -> NSAttributedString {
@@ -218,14 +257,20 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     /// to answer for. `MarkdownAutolink` is deliberately emitter-agnostic so
     /// that decision stays reversible; the asymmetry is scope, not principle.
     mutating func visitText(_ text: Markdown.Text) -> NSAttributedString {
-        let plain = inline(text.string, font: bodyFont)
+        linkingBareAddresses(in: text.string, of: text)
+    }
+
+    private func linkingBareAddresses(
+        in string: String, of markup: any Markup
+    ) -> NSAttributedString {
+        let plain = inline(string, font: bodyFont)
         // A link's own label is already inside a link, so autolinking it would
         // nest one address in another. `visitLink` decides what a label links
         // to: its live destination, or nothing.
-        guard !isInsideLink(text) else { return plain }
+        guard !isInsideLink(markup) else { return plain }
 
-        let spans = MarkdownAutolink.spans(in: text.string).filter {
-            OpenableAddress.url(String(text.string[$0.range])) != nil
+        let spans = MarkdownAutolink.spans(in: string).filter {
+            OpenableAddress.url(String(string[$0.range])) != nil
         }
         guard !spans.isEmpty else { return plain }
 
@@ -233,8 +278,10 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         for span in spans {
             out.addAttribute(
                 .link,
-                value: span.url,
-                range: NSRange(span.range, in: text.string)
+                value: markup is Markdown.Text ? span.url : OpenableAddress.url(
+                    string[span.range].replacingOccurrences(of: "&amp;", with: "&")
+                ) ?? span.url,
+                range: NSRange(span.range, in: string)
             )
         }
         return out
@@ -264,6 +311,24 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         }
     }
 
+    mutating func visitStrikethrough(
+        _ strikethrough: Strikethrough
+    ) -> NSAttributedString {
+        let out = NSMutableAttributedString(
+            attributedString: joinChildren(of: strikethrough)
+        )
+        out.addAttribute(
+            .strikethroughStyle,
+            value: NSUnderlineStyle.single.rawValue,
+            range: out.whole
+        )
+        return out
+    }
+
+    mutating func visitInlineHTML(_ html: InlineHTML) -> NSAttributedString {
+        linkingBareAddresses(in: html.rawHTML, of: html)
+    }
+
     mutating func visitInlineCode(_ code: InlineCode) -> NSAttributedString {
         inline(
             code.code,
@@ -273,10 +338,9 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         )
     }
 
-    /// Live where `OpenableAddress` allows the destination. Otherwise plain
-    /// text: the label, then the address in parentheses, or the address alone
-    /// where there is no label or the label is the address. With no address,
-    /// the label alone.
+    /// Live where `OpenableAddress` allows the destination. Otherwise plain:
+    /// `<address>` as written, else `label (address)`, or one of the two alone
+    /// where the other is missing or the same.
     mutating func visitLink(_ link: Link) -> NSAttributedString {
         let text = NSMutableAttributedString(
             attributedString: joinChildren(of: link)
@@ -290,12 +354,55 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
         // runs through `linkTextAttributes`, so colouring here would fight
         // whatever the host has chosen.
         if let url = OpenableAddress.url(destination) {
+            if text.length == 0 { text.append(inline(destination, font: bodyFont)) }
             text.addAttribute(.link, value: url, range: text.whole)
             return text
         }
-        if text.string == destination { return text }
+        // Brackets that made no link did no formatting, so they show.
+        if isBracketed(link, destination: destination) {
+            text.insert(inline("<", font: bodyFont), at: 0)
+            text.append(inline(">", font: bodyFont))
+            return text
+        }
+        if text.string == destination || text.string == "<\(destination)>" {
+            return text
+        }
         if text.length == 0 { return inline(destination, font: bodyFont) }
         text.append(inline(" (\(destination))", font: bodyFont))
+        return text
+    }
+
+    /// Whether a link was written `<address>`: its end is one column past its
+    /// label's. Columns are compared, not read from the source, because table
+    /// cells and wrapped lines shift them.
+    private func isBracketed(_ link: Link, destination: String) -> Bool {
+        guard link.childCount == 1,
+              let label = link.child(at: 0) as? Markdown.Text,
+              label.string == destination
+                || "mailto:\(label.string)" == destination
+        else { return false }
+        // The parser gives no positions in a paragraph that a table directly follows.
+        guard let outer = link.range, let inner = label.range else { return true }
+        return outer.upperBound.column - inner.upperBound.column == 1
+    }
+
+    /// A picture is drawn as its description, or as its address if it has none.
+    /// Inside a link it adds nothing more: those words go where the link goes.
+    mutating func visitImage(_ image: Markdown.Image) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            attributedString: joinChildren(of: image)
+        )
+        guard let source = image.source else { return text }
+        // A pasted picture's address is the whole picture, often megabytes.
+        let isData = source.prefix(5).lowercased() == "data:"
+        let address = isData ? source.prefix { !";,".contains($0) } + "…" : source
+        if text.length == 0 { text.append(inline(address, font: bodyFont)) }
+        guard !isInsideLink(image) else { return text }
+        if let url = OpenableAddress.url(source) {
+            text.addAttribute(.link, value: url, range: text.whole)
+        } else if !isData, text.string != source {
+            text.append(inline(" (\(source))", font: bodyFont))
+        }
         return text
     }
 
@@ -367,6 +474,26 @@ struct MarkdownAttributedVisitor: MarkupVisitor {
     ) -> NSAttributedString {
         let out = NSMutableAttributedString(attributedString: text)
         out.addAttribute(.paragraphStyle, value: style, range: out.whole)
+        return out
+    }
+
+    /// A block of several lines, each a paragraph to AppKit: `spacing` between
+    /// them, and a block's own after the last.
+    private func linesStyled(
+        _ text: NSAttributedString,
+        spacing: CGFloat
+    ) -> NSAttributedString {
+        let within = blockStyle()
+        within.paragraphSpacing = spacing
+        let out = NSMutableAttributedString(
+            attributedString: paragraphStyled(text, style: within)
+        )
+        let end = NSRange(location: max(0, out.length - 1), length: 0)
+        out.addAttribute(
+            .paragraphStyle,
+            value: blockStyle(),
+            range: (out.string as NSString).paragraphRange(for: end)
+        )
         return out
     }
 

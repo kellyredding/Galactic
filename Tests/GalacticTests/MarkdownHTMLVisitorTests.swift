@@ -43,6 +43,13 @@ final class MarkdownHTMLVisitorTests: XCTestCase {
         XCTAssertEqual(anchors(in: "- go to https://example.com").count, 1)
     }
 
+    func testAnAddressStopsAtADoubleQuote() {
+        XCTAssertEqual(
+            anchors(in: "send {\"to\":\"https://example.com/in\",\"n\":2}"),
+            [Anchor("https://example.com/in", "https://example.com/in")]
+        )
+    }
+
     // MARK: - Escaping, which is this emitter's half of the problem
 
     /// The attributed emitter never had to care about this: it hangs an
@@ -155,6 +162,50 @@ final class MarkdownHTMLVisitorTests: XCTestCase {
         XCTAssertEqual(
             lineAnchors(in: html("Ticket at https://example.com/1")),
             lineAnchors(in: html("Ticket at nowhere in particular"))
+        )
+    }
+
+    // MARK: - The whole page
+
+    func testATableHTMLAndANumberedListAreEmittedWhole() {
+        let markdown = """
+        | Bird |
+        |---|
+        | <i>wren</i> |
+
+        <memo>
+        hi
+        </memo>
+
+        1. ~~owl~~
+        """
+        let expected = """
+        <div class="table-wrapper" data-line-start="1" data-line-end="3"><table>
+        <thead><tr class="md-block" data-line-start="1" data-line-end="1"><th>Bird</th></tr></thead>
+        <tbody>
+        <tr class="md-block" data-line-start="3" data-line-end="3"><td><i>wren</i></td></tr>
+        </tbody>
+        </table>
+        </div>
+        <div class="md-block" data-line-start="5" data-line-end="7"><memo>
+        hi
+        </memo>
+        </div>
+        <ol class="md-block" data-line-start="9" data-line-end="9"><li class="md-block" data-line-start="9" data-line-end="9"><p class="md-block" data-line-start="9" data-line-end="9"><del>owl</del></p>
+        </li>
+        </ol>
+
+        """
+        XCTAssertEqual(html(markdown), expected)
+    }
+
+    func testDashesDotsAndQuotesStayAsTyped() {
+        let compare = "https://example.com/compare/v1...v2"
+        XCTAssertEqual(
+            html("\"quoted\" it's --force --- wait... \(compare)"),
+            "<p class=\"md-block\" data-line-start=\"1\" data-line-end=\"1\">"
+                + "&quot;quoted&quot; it&#39;s --force --- wait... "
+                + "<a href=\"\(compare)\">\(compare)</a></p>\n"
         )
     }
 

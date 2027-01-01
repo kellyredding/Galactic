@@ -20,7 +20,10 @@ import Markdown
 /// surface means adding a visitor, not a pipeline.
 public enum MarkdownDocument {
     /// Parse markdown source into a document tree.
+    ///
+    /// Punctuation stays as typed: curly quotes and long dashes would change
+    /// flags, quoted values and addresses.
     public static func parse(_ source: String) -> Document {
-        Document(parsing: source)
+        Document(parsing: source, options: [.disableSmartOpts])
     }
 }

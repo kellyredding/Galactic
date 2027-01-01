@@ -1,0 +1,526 @@
+import AppKit
+import Foundation
+import XCTest
+@testable import Galactic
+
+final class MarkdownAsWrittenTests: XCTestCase {
+
+    // MARK: - Punctuation
+
+    func testDashesDotsAndQuotesStayAsTyped() {
+        let compare = "https://example.com/compare/v1...v2"
+        assertRenders([
+            Case("a long option keeps both hyphens",
+                 "sort it --reverse today", "sort it --reverse today"),
+            Case("three hyphens", "wait --- then go", "wait --- then go"),
+            Case("straight quotes and three dots",
+                 "she said \"quoted\", 'single', it's...",
+                 "she said \"quoted\", 'single', it's..."),
+            Case("dots in a bare address stay, and in its link",
+                 "see \(compare)", "see \(compare)", [Link(compare, compare)]),
+            Case("a link's label keeps its hyphens",
+                 "[a -- b](\(compare))", "a -- b", [Link("a -- b", compare)]),
+            Case("code is as it was",
+                 "`a --b` and `\"c\"...`\n\n```\nd --e...\n```",
+                 "a --b and \"c\"...\nd --e..."),
+        ])
+    }
+
+    // MARK: - HTML
+
+    func testHTMLShowsAsItWasWritten() {
+        let memo = "<memo>\nLunch is at noon.\n</memo>"
+        let pre = "<pre>\n  a -- \"b\"\n\n  c\n</pre>"
+        assertRenders([
+            Case("a type parameter reads as a tag",
+                 "Return a Set<Int> instead", "Return a Set<Int> instead"),
+            Case("a comment in a sentence",
+                 "call <!-- soon --> Ann", "call <!-- soon --> Ann"),
+            Case("a pair of tags",
+                 "<b>loud</b> words", "<b>loud</b> words"),
+            Case("a block between paragraphs",
+                 "Before\n\n\(memo)\n\nAfter", "Before\n\(memo)\nAfter"),
+            Case("a comment at the head of a line",
+                 "Intro\n\n<!-- later on --> water ferns",
+                 "Intro\n<!-- later on --> water ferns"),
+            Case("a block keeps its indents and blank lines",
+                 "\(pre)\n\nAfter", "\(pre)\nAfter"),
+            Case("a block in a list item",
+                 "- item\n\n  <!-- note -->", "•\titem\n<!-- note -->"),
+            Case("a block in a quote loses only the quote's mark",
+                 "> <memo>\n> Lunch is at noon.\n> </memo>", memo),
+            Case("HTML in a link's label",
+                 "[<kbd>Esc</kbd> key](https://example.com/a)",
+                 "<kbd>Esc</kbd> key",
+                 [Link("<kbd>Esc</kbd> key", "https://example.com/a")]),
+            Case("HTML in a refused link's label",
+                 "[<b>x</b>](ssh://host.example)",
+                 "<b>x</b> (ssh://host.example)"),
+            Case("Markdown inside a block shows as typed",
+                 "Before\n\n<div>\nShip **Friday**, `now` &amp; \"here\"\n</div>",
+                 "Before\n<div>\nShip **Friday**, `now` &amp; \"here\"\n</div>"),
+            Case("a line that starts with a comment, marks and all",
+                 "Before\n\n<!-- later --> book **the room**",
+                 "Before\n<!-- later --> book **the room**"),
+            Case("Markdown set apart from its tags is formatted",
+                 "<plan>\n\nPaint the **fence**.\n\n</plan>",
+                 "<plan>\nPaint the fence.\n</plan>"),
+            Case("a paragraph that starts with a tag, between two others",
+                 "Before\n\n<br> ring Bo\n\nAfter",
+                 "Before\n<br> ring Bo\nAfter"),
+        ])
+    }
+
+    func testABareAddressInHTMLIsLive() {
+        let address = "https://example.com/a"
+        let tag = "<a href=\"\(address)\">our notes</a>"
+        let block = "<context>\nSee \(address) today\n</context>"
+        assertRenders([
+            Case("in a tag, and not the tag's words",
+                 "Skim \(tag) first", "Skim \(tag) first",
+                 [Link(address, address)]),
+            Case("in a block", block, block, [Link(address, address)]),
+            Case("in a comment in a sentence",
+                 "a <!-- \(address) --> b", "a <!-- \(address) --> b",
+                 [Link(address, address)]),
+            Case("in a tag in a cell",
+                 "| a |\n|---|\n| \(tag) |", "a\n\(tag)",
+                 [Link(address, address)]),
+            Case("in a tag in a link's label, the link wins",
+                 "[<i title=\"\(address)\">x](https://example.com/b)",
+                 "<i title=\"\(address)\">x",
+                 [Link("<i title=\"\(address)\">x", "https://example.com/b")]),
+        ])
+    }
+
+    func testAnAddressInHTMLStopsAtADoubleQuote() {
+        let file = "https://example.com/p.png"
+        let picture = "<img src=\"\(file)\"/>"
+        let address = "https://example.com/a"
+        let script = "<script>\n{\"url\":\"\(address)\",\"n\":1}\n</script>"
+        assertRenders([
+            Case("in a self-closed tag", picture, picture, [Link(file, file)]),
+            Case("in JSON in a script", script, script, [Link(address, address)]),
+        ])
+    }
+
+    func testAnAmpersandEntityInHTMLIsDecodedInTheLinkAlone() {
+        let typed = "https://example.com/s?x=1&amp;y=2"
+        let opened = "https://example.com/s?x=1&y=2"
+        let tag = "see <a href=\"\(typed)\">here</a>"
+        let block = "<p>\n\(typed)\n</p>"
+        assertRenders([
+            Case("in a tag", tag, tag, [Link(typed, opened)]),
+            Case("in a block", block, block, [Link(typed, opened)]),
+            Case("outside HTML it is decoded once, by the parse",
+                 "at https://example.com/s?x=1&amp;amp;y=2", "at \(typed)",
+                 [Link(typed, typed)]),
+        ])
+    }
+
+    func testATagOrCommentNeverClosedHidesNothing() {
+        let comment = "<!-- draft\n\nWater the **plants**."
+        let script = "<script>\nhi\n\nthen wait."
+        assertRenders([
+            Case("a comment that starts a line",
+                 "Before\n\n\(comment)", "Before\n\(comment)"),
+            Case("a comment inside a sentence",
+                 "Ring the bell <!-- twice\n\nThen wait.",
+                 "Ring the bell <!-- twice\nThen wait."),
+            Case("a tag on its own line",
+                 "<context>\nnotes\n\nThen **rest**.",
+                 "<context>\nnotes\nThen rest."),
+            Case("a script", "Before\n\n\(script)", "Before\n\(script)"),
+        ])
+    }
+
+    // MARK: - Angle brackets
+
+    func testAnAngleAddressThatIsNotLiveKeepsItsBrackets() {
+        let address = "ssh://host.example"
+        assertRenders([
+            Case("a type with colons",
+                 "a queue<net::socket> of them", "a queue<net::socket> of them"),
+            Case("in a heading, inside bold",
+                 "## **<\(address)>**", "<\(address)>"),
+            Case("on a wrapped line that was indented",
+                 "é one\n   two <\(address)>", "é one two <\(address)>"),
+            Case("in a cell, after a pipe",
+                 "| a |\n|---|\n| x \\| <\(address)> |", "a\nx | <\(address)>"),
+            Case("in a quote", "> one\n> <\(address)>", "one <\(address)>"),
+            Case("an email address that can't be opened",
+                 "<a?b@example.com>", "<a?b@example.com>"),
+            Case("written as a link, there are no brackets to keep",
+                 "[\(address)](\(address))", address),
+            Case("an address in angle brackets as a destination",
+                 "[x](<\(address)>)", "x (\(address))"),
+            Case("a reference by its name alone",
+                 "[home]\n\n[home]: \(address)", "home (\(address))"),
+            Case("a live one drops them",
+                 "<https://example.com/a>", "https://example.com/a",
+                 [Link("https://example.com/a", "https://example.com/a")]),
+            Case("in a sentence a table follows",
+                 "one <std::string> apiece\n| a |\n|---|\n| 1 |",
+                 "one <std::string> apiece\na\n1"),
+        ])
+    }
+
+    func testABodyThatIsOnlyHTMLShowsItsSourceOnce() {
+        assertRenders([
+            Case("one tag, with the line break after it", "<br>\n", "<br>"),
+            Case("two tags on one line", "<a-b></a-b>", "<a-b></a-b>"),
+            Case("two blocks",
+                 "<!-- a -->\n\n<!-- b -->", "<!-- a -->\n<!-- b -->"),
+        ])
+    }
+
+    func testHTMLIsInTheBodyFont() {
+        let body = NSFont.systemFont(ofSize: 13)
+        let rendered = MarkdownAttributedText.attributed(
+            "a <i> b\n\n<hr>", bodyFont: body
+        )
+        XCTAssertEqual(rendered.string, "a <i> b\n<hr>")
+        rendered.enumerateAttribute(
+            .font, in: NSRange(location: 0, length: rendered.length)
+        ) { value, _, _ in
+            XCTAssertEqual(value as? NSFont, body)
+        }
+    }
+
+    // MARK: - Tables
+
+    func testATablesRowsAreLinesAndItsCellsStayApart() {
+        assertRenders([
+            Case("sightings under two headings",
+                 "| Bird | Seen |\n|---|---|\n| wren | 4 |\n| heron | 27 |",
+                 "Bird | Seen\nwren | 4\nheron | 27"),
+            Case("blank cells still hold their columns",
+                 "| a | b | c |\n|---|---|---|\n| 1 |   | 3 |\n|   | 2 |   |",
+                 "a | b | c\n1 |  | 3\n | 2 | "),
+            Case("nothing at all between two pipes",
+                 "| a | b | c |\n|---|---|---|\n| 1 || 3 |",
+                 "a | b | c\n1 |  | 3"),
+            Case("a row with too few cells",
+                 "| a | b | c |\n|---|---|---|\n| 1 |",
+                 "a | b | c\n1 |  | "),
+            Case("an empty row of one column is still a line",
+                 "| h |\n|---|\n|   |\n| x |", "h\n\nx"),
+            Case("a caret alone in a cell",
+                 "| op | does |\n|---|---|\n| ^ | power |",
+                 "op | does\n^ | power"),
+            Case("a pipe behind a backslash stays in its cell",
+                 "| a |\n|---|\n| x \\| y |", "a\nx | y"),
+            Case("no rows under the header",
+                 "| a | b |\n|---|---|", "a | b"),
+            Case("punctuation in a cell",
+                 "| flag |\n|---|\n| --force \"now\" |",
+                 "flag\n--force \"now\""),
+            Case("HTML in a cell",
+                 "| type |\n|---|\n| Vec<String> |", "type\nVec<String>"),
+            Case("between paragraphs",
+                 "before\n\n| a |\n|---|\n| 1 |\n\nafter",
+                 "before\na\n1\nafter"),
+            Case("in a list item",
+                 "- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- next",
+                 "•\titem\na | b\n1 | 2\n•\tnext"),
+            Case("as a list item's first block",
+                 "- | a | b |\n  |---|---|\n  | 1 | 2 |",
+                 "•\ta | b\n1 | 2"),
+            Case("in a quote", "> | a |\n> |---|\n> | 1 |", "a\n1"),
+        ])
+    }
+
+    func testATablesHeaderIsBoldAndACellKeepsItsStylingAndLinks() {
+        let source = """
+        | name | where |
+        |---|---|
+        | **apple** | [shop](https://example.com/a) or https://example.com/b |
+        """
+        assertRenders([
+            Case("links in a cell", source,
+                 "name | where\napple | shop or https://example.com/b",
+                 [Link("shop", "https://example.com/a"),
+                  Link("https://example.com/b", "https://example.com/b")]),
+        ])
+        XCTAssertEqual(
+            bold(in: MarkdownAttributedText.attributed(source)),
+            ["name | where", "apple"]
+        )
+    }
+
+    // MARK: - Spacing
+
+    func testATableOrAnHTMLBlockStandsClearAfterItsLastLineAlone() {
+        for (source, spacings) in [
+            ("| a |\n|---|\n| 1 |\n| 2 |\n\nend", [3, 3, 8, 8]),
+            ("| a |\n|---|\n\nend", [8, 8]),
+            ("<memo>\nLunch is at noon.\n</memo>\n\nend", [0, 0, 8, 8]),
+            ("<hr>\n\nend", [8, 8]),
+        ] as [(String, [CGFloat])] {
+            let lines = lineStyles(of: MarkdownAttributedText.attributed(source))
+            XCTAssertEqual(lines.map(\.paragraphSpacing), spacings, source)
+        }
+    }
+
+    func testATableOrAnHTMLBlockIsIndentedWithWhatHoldsIt() {
+        for (source, first, rest) in [
+            ("- a\n\n  | b |\n  |---|\n  | 1 |", 18, 36),
+            ("- a\n\n  <memo>\n  b\n  </memo>", 18, 36),
+            ("> | a |\n> |---|\n> | 1 |", 16, 16),
+            ("> <memo>\n> a\n> </memo>", 16, 16),
+        ] as [(String, CGFloat, CGFloat)] {
+            for style in lineStyles(of: MarkdownAttributedText.attributed(source)) {
+                XCTAssertEqual(style.firstLineHeadIndent, first, source)
+                XCTAssertEqual(style.headIndent, rest, source)
+            }
+        }
+    }
+
+    // MARK: - List markers
+
+    func testAWideMarkerKeepsItsWordsOnItsLine() {
+        let body = NSFont.systemFont(ofSize: 13)
+        let words = "mend the gate before the rain comes back at the weekend"
+        for marker in ["1. [x]", "10. [ ]", "100."] {
+            let text = MarkdownAttributedText.attributed(
+                "\(marker) \(words)", bodyFont: body
+            )
+            let size = NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
+            let storage = NSTextStorage(attributedString: text)
+            let layout = NSLayoutManager()
+            let container = NSTextContainer(size: size)
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+            layout.ensureLayout(for: container)
+
+            func top(ofCharacterAt index: Int) -> CGFloat {
+                layout.lineFragmentRect(
+                    forGlyphAt: layout.glyphIndexForCharacter(at: index),
+                    effectiveRange: nil
+                ).minY
+            }
+            let first = (text.string as NSString).range(of: "mend").location
+            XCTAssertEqual(top(ofCharacterAt: first), top(ofCharacterAt: 0), marker)
+            // A surface sized from the measure cuts off whatever it missed.
+            XCTAssertEqual(
+                text.boundingRect(
+                    with: size,
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                ).height,
+                layout.usedRect(for: container).height,
+                accuracy: 2, marker
+            )
+        }
+    }
+
+    func testANestedListStartsWhereItsParentsTextDoes() throws {
+        let rendered = MarkdownAttributedText.attributed(
+            "10. [ ] outer\n    - inner\n11. [ ] next\n\nbetween\n\n- one\n  - two"
+        )
+        func style(at words: String) throws -> NSParagraphStyle {
+            let found = (rendered.string as NSString).range(of: words)
+            return try XCTUnwrap(rendered.attribute(
+                .paragraphStyle, at: found.location, effectiveRange: nil
+            ) as? NSParagraphStyle)
+        }
+
+        let outer = try style(at: "outer")
+        XCTAssertGreaterThan(outer.headIndent, 36)
+        XCTAssertEqual(try style(at: "inner").firstLineHeadIndent, outer.headIndent)
+        XCTAssertEqual(try style(at: "next").firstLineHeadIndent, 18)
+        for (words, marker, text) in [
+            ("one", 18, 36),
+            ("two", 36, 54),
+        ] as [(String, CGFloat, CGFloat)] {
+            let drawn = try style(at: words)
+            XCTAssertEqual(drawn.firstLineHeadIndent, marker, words)
+            XCTAssertEqual(drawn.headIndent, text, words)
+            XCTAssertEqual(drawn.tabStops.map(\.location), [text], words)
+        }
+    }
+
+    // MARK: - Headings
+
+    func testAHeadingKeepsItsItalicAndCode() throws {
+        let body = NSFont.systemFont(ofSize: 13)
+        let rendered = MarkdownAttributedText.attributed(
+            "## plain *leaning* `typed` *`both`* [far](https://example.com/h)",
+            bodyFont: body
+        )
+        XCTAssertEqual(rendered.string, "plain leaning typed both far")
+        let ns = rendered.string as NSString
+        func font(at words: String) throws -> NSFont {
+            try XCTUnwrap(rendered.attribute(
+                .font, at: ns.range(of: words).location, effectiveRange: nil
+            ) as? NSFont)
+        }
+
+        XCTAssertEqual(try font(at: "plain"), NSFont.boldSystemFont(ofSize: 18))
+        for (words, italic, fixed) in [
+            ("leaning", true, false),
+            ("typed", false, true),
+            ("both", true, true),
+        ] {
+            let drawn = try font(at: words)
+            let traits = drawn.fontDescriptor.symbolicTraits
+            XCTAssertTrue(traits.contains(.bold), words)
+            XCTAssertEqual(traits.contains(.italic), italic, words)
+            XCTAssertEqual(drawn.isFixedPitch, fixed, words)
+            XCTAssertEqual(drawn.pointSize, 18, words)
+        }
+        XCTAssertEqual(
+            rendered.attribute(
+                .link, at: ns.range(of: "far").location, effectiveRange: nil
+            ) as? URL,
+            URL(string: "https://example.com/h")
+        )
+    }
+
+    // MARK: - Strikethrough
+
+    func testStrikethroughIsStruckThrough() {
+        let mixed = "keep ~~drop **this** [link](https://example.com/a)~~ keep"
+        assertRenders([
+            Case("two tildes", "~~cancelled~~", "cancelled"),
+            Case("around bold and a link", mixed, "keep drop this link keep",
+                 [Link("link", "https://example.com/a")]),
+            Case("one tilde", "~one~", "one"),
+            Case("the tildes of two paths", "~/src and ~/bin", "~/src and ~/bin"),
+            Case("in a cell", "| a |\n|---|\n| ~~x~~ y |", "a\nx y"),
+        ])
+        XCTAssertEqual(
+            struck(in: MarkdownAttributedText.attributed("~~cancelled~~")),
+            ["cancelled"]
+        )
+        let rendered = MarkdownAttributedText.attributed(mixed)
+        XCTAssertEqual(struck(in: rendered), ["drop this link"])
+        XCTAssertEqual(bold(in: rendered), ["this"])
+        XCTAssertEqual(
+            struck(in: MarkdownAttributedText.attributed("~one~")), ["one"]
+        )
+        XCTAssertEqual(
+            struck(in: MarkdownAttributedText.attributed("~/src and ~/bin")), []
+        )
+        XCTAssertEqual(
+            struck(in: MarkdownAttributedText.attributed("| a |\n|---|\n| ~~x~~ y |")),
+            ["x"]
+        )
+    }
+
+    // MARK: - Numbered lists
+
+    func testANumberedListStartsWhereItWasToldTo() {
+        assertRenders([
+            Case("from five", "5. fifth", "5.\tfifth"),
+            Case("from nothing", "0. zero", "0.\tzero"),
+            Case("counting on", "3. c\n4. d", "3.\tc\n4.\td"),
+            Case("split by a paragraph",
+                 "1. one\n\nbetween\n\n2. two",
+                 "1.\tone\nbetween\n2.\ttwo"),
+            Case("later numbers count on from the first",
+                 "2. a\n2. b", "2.\ta\n3.\tb"),
+            Case("nested", "1. a\n\n   7. b", "1.\ta\n7.\tb"),
+            Case("a skipped number is counted, not copied",
+                 "1. a\n3. b", "1.\ta\n2.\tb"),
+            Case("a numbered task keeps its number beside its box",
+                 "5. [x] done\n6. [ ] next\n7. last",
+                 "5. ☑\tdone\n6. ☐\tnext\n7.\tlast"),
+            Case("a bulleted task is its box alone",
+                 "- [x] done\n- [ ] next", "☑\tdone\n☐\tnext"),
+        ])
+    }
+
+    // MARK: - Helpers
+
+    private struct Link: Equatable {
+        let text: String
+        let url: String
+
+        init(_ text: String, _ url: String) {
+            self.text = text
+            self.url = url
+        }
+    }
+
+    private struct Case {
+        let name: String
+        let source: String
+        let text: String
+        let links: [Link]
+
+        init(
+            _ name: String, _ source: String, _ text: String,
+            _ links: [Link] = []
+        ) {
+            self.name = name
+            self.source = source
+            self.text = text
+            self.links = links
+        }
+    }
+
+    private func assertRenders(
+        _ cases: [Case], file: StaticString = #filePath, line: UInt = #line
+    ) {
+        for one in cases {
+            let rendered = MarkdownAttributedText.attributed(one.source)
+            var links: [Link] = []
+            rendered.enumerateAttribute(
+                .link,
+                in: NSRange(location: 0, length: rendered.length)
+            ) { value, range, _ in
+                guard let value else { return }
+                links.append(Link(
+                    rendered.attributedSubstring(from: range).string,
+                    (value as? URL)?.absoluteString ?? "\(value)"
+                ))
+            }
+            XCTAssertEqual(rendered.string, one.text, one.name, file: file, line: line)
+            XCTAssertEqual(links, one.links, one.name, file: file, line: line)
+        }
+    }
+
+    private func lineStyles(of text: NSAttributedString) -> [NSParagraphStyle] {
+        let ns = text.string as NSString
+        var styles: [NSParagraphStyle] = []
+        ns.enumerateSubstrings(
+            in: NSRange(location: 0, length: ns.length), options: .byParagraphs
+        ) { _, range, _, _ in
+            let style = text.attribute(
+                .paragraphStyle, at: range.location, effectiveRange: nil
+            ) as? NSParagraphStyle
+            styles.append(style ?? .default)
+        }
+        return styles
+    }
+
+    private func bold(in text: NSAttributedString) -> [String] {
+        stretches(of: text) {
+            ($0[.font] as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true
+        }
+    }
+
+    private func struck(in text: NSAttributedString) -> [String] {
+        stretches(of: text) { $0[.strikethroughStyle] != nil }
+    }
+
+    /// The unbroken stretches of text whose attributes pass, in order.
+    private func stretches(
+        of text: NSAttributedString,
+        where passes: ([NSAttributedString.Key: Any]) -> Bool
+    ) -> [String] {
+        var ranges: [NSRange] = []
+        text.enumerateAttributes(
+            in: NSRange(location: 0, length: text.length)
+        ) { attributes, range, _ in
+            guard passes(attributes) else { return }
+            if let last = ranges.last, NSMaxRange(last) == range.location {
+                ranges[ranges.count - 1] = NSUnionRange(last, range)
+            } else {
+                ranges.append(range)
+            }
+        }
+        return ranges.map { text.attributedSubstring(from: $0).string }
+    }
+}

@@ -65,10 +65,9 @@ enum MarkdownAutolink {
         return found
     }
 
-    /// Everything up to whitespace or an angle bracket. Angle brackets are
-    /// excluded because `<https://…>` is already a parsed autolink and its
-    /// closing bracket is not part of the address.
-    private static let pattern = "https?://[^\\s<>]+"
+    /// An angle bracket or a double quote ends an address: what closes
+    /// `<https://…>`, `href="…"` or a JSON string is not part of it.
+    private static let pattern = "https?://[^\\s<>\"]+"
 
     /// A URL has to start at a word boundary, so `nothttps://x` is not a link.
     /// Punctuation before it is fine — a URL in parentheses is still a URL.

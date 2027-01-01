@@ -3,8 +3,8 @@ import Foundation
 import XCTest
 @testable import Galactic
 
-/// How far each list level is drawn in: every level one step past its parent,
-/// marker and wrapped lines alike, and nothing after the list indented at all.
+/// How far each list level is drawn in: under narrow markers, one step past its
+/// parent, marker and wrapped lines alike, and nothing after the list indented.
 final class MarkdownListIndentTests: XCTestCase {
 
     private let step: CGFloat = 18
