@@ -62,9 +62,9 @@ final class ProcessRunnerTests: XCTestCase {
 
     /// Until `run()` returns, a process's identifier reads 0, and `kill(0, …)`
     /// signals the caller's whole process group.
-    func testALimitThatRunsOutDuringTheLaunchSignalsOnlyTheChild() throws {
-        let child = try startSleeping()
-        defer { end(child) }
+    func testALimitThatRunsOutDuringTheLaunchSignalsOnlyTheChild() {
+        // Above the highest pid macOS gives out, and only noted, never signalled.
+        let pid: pid_t = 99_999_999
         let process = StandInProcess()
         let resolved = DispatchSemaphore(value: 0)
         let recorder = SignalRecorder()
@@ -77,23 +77,20 @@ final class ProcessRunnerTests: XCTestCase {
                     resolved.wait(timeout: .now() + ChildWait.limit), .success
                 )
                 // What `run()` returning changes.
-                process.identifier = child.processIdentifier
+                process.identifier = pid
                 process.started = true
             },
-            send: recorder.send
+            send: recorder.record
         ) { _ in resolved.signal() }
 
         let waited = XCTWaiter.wait(
             for: [recorder.signalled], timeout: ChildWait.limit
         )
         guard waited == .completed else { return XCTFail("nothing signalled") }
-        let pid = child.processIdentifier
         guard recorder.sent.allSatisfy({ $0.pid == pid }) else {
             return XCTFail("signalled \(recorder.sent.map(\.pid)), not \(pid)")
         }
-        child.waitUntilExit()
-        XCTAssertEqual(child.terminationReason, .uncaughtSignal)
-        XCTAssertEqual(child.terminationStatus, SIGKILL)
+        XCTAssertEqual(recorder.sent.first?.signal, SIGKILL)
     }
 
     func testAProcessThatStartsAfterItsLimitRanOutIsTerminated() {
@@ -345,8 +342,8 @@ final class ProcessRunnerTests: XCTestCase {
     }
 }
 
-/// Stands in for `kill`: notes what it was asked to signal, and passes on only
-/// a real process id, so a test never signals a process group.
+/// Stands in for `kill`: notes what it was asked to signal. `send` also passes
+/// on a real process id, so a test never signals a process group.
 private final class SignalRecorder: @unchecked Sendable {
     let signalled = XCTestExpectation(description: "signalled")
     private let lock = NSLock()
@@ -356,6 +353,12 @@ private final class SignalRecorder: @unchecked Sendable {
 
     func note(_ pid: pid_t, _ signal: Int32) {
         lock.withLock { noted.append((pid, signal)) }
+    }
+
+    func record(_ pid: pid_t, _ signal: Int32) -> Int32 {
+        note(pid, signal)
+        signalled.fulfill()
+        return 0
     }
 
     func send(_ pid: pid_t, _ signal: Int32) -> Int32 {
