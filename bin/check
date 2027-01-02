@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# The whole check: the build, then the tests for 300 s at most.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+case "$*" in
+  # Under test-limit with no limit: Swift starts compilers a plain stop misses.
+  "--job build") exec vendor/ReleaseKit/bin/test-limit -- bin/clean-env swift build --build-tests ;;
+  # Buffered, a stopped run loses XCTest's lines and names no test.
+  "--job tests") exec bin/clean-env NSUnbufferedIO=YES swift test --skip-build ;;
+esac
+exec vendor/ReleaseKit/bin/two-stage --with "bin/check --job" --builds build --tests tests

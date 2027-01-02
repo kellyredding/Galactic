@@ -19,15 +19,28 @@ Galactic owns three things on behalf of its consumers:
 
 ## Testing
 
-`bin/clean-env swift test` is the gate. Run the whole suite before
-committing; it is fast enough that there is no reason to run a subset.
-Besides the package tests, it runs ast-grep's rules in `Lint/rules`
-over every Swift file here: they refuse the shapes Swift's optimizer
-miscompiles (swiftlang/swift#92698), which no unoptimized test run
-shows. So it needs ast-grep:
+`bin/check` is the gate. Run it before committing; it runs the whole
+suite, so there is no reason to run a subset. It builds first, then
+gives the tests 5 minutes: a run over that is stopped and fails, so
+make the slowest tests faster rather than run it again. Besides the
+package tests, it runs ast-grep's rules in `Lint/rules` over every
+Swift file here: they refuse the shapes Swift's optimizer miscompiles
+(swiftlang/swift#92698), which no unoptimized test run shows. So it
+needs ast-grep:
 
 ```bash
 brew install ast-grep
+```
+
+The limit comes from three of ReleaseKit's files, under
+`vendor/ReleaseKit`. Never edit them. To take newer ones, run this
+with a ReleaseKit checkout and the commit to take:
+
+```bash
+sha=<commit>
+git -C PATH/TO/ReleaseKit archive "$sha" bin/two-stage bin/test-limit scripts/side-by-side.sh |
+  tar -x -C vendor/ReleaseKit
+echo "$sha" >vendor/ReleaseKit/VERSION
 ```
 
 Start every `swift build` and `swift test` through `bin/clean-env`.
@@ -104,8 +117,7 @@ Edit `Package.swift`:
 ### Step 3 — Verify Galactic builds and tests
 
 ```bash
-bin/clean-env swift build
-bin/clean-env swift test
+bin/check
 ```
 
 The package tests are a minimal public-surface smoke check; they

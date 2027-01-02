@@ -42,4 +42,29 @@ final class CleanEnvTests: XCTestCase {
         XCTAssertTrue(trace.contains("+ set +x"), "the trace was on, and stopped here")
         XCTAssertFalse(trace.contains("made-up-token"))
     }
+
+    func testTheCheckStartsEverySwiftThroughIt() throws {
+        let code = try checkCode()
+        let all = code.components(separatedBy: "swift ").count - 1
+        let cleaned = code.ranges(of: #/bin/clean-env (\w+=\w+ )*swift /#).count
+
+        XCTAssertGreaterThan(cleaned, 0)
+        XCTAssertEqual(all, cleaned, "bin/check starts a swift without bin/clean-env")
+    }
+
+    func testTheCheckRunsTheTestsUnbuffered() throws {
+        XCTAssertTrue(
+            try checkCode().contains("NSUnbufferedIO=YES swift test"),
+            "a run stopped at the limit would name no test"
+        )
+    }
+
+    /// `bin/check` without its comments.
+    private func checkCode() throws -> String {
+        let check = script.deletingLastPathComponent().appendingPathComponent("check")
+        return try String(contentsOf: check, encoding: .utf8)
+            .split(separator: "\n")
+            .filter { !$0.drop(while: \.isWhitespace).hasPrefix("#") }
+            .joined(separator: "\n")
+    }
 }
