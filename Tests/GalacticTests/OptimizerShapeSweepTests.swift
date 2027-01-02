@@ -27,9 +27,16 @@ final class OptimizerShapeSweepTests: XCTestCase {
     /// Runs ast-grep from the package root; nil, with a failure saying how to
     /// install it, when it isn't installed.
     private func astGrep(_ arguments: [String]) throws -> (status: Int32, output: String)? {
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let found = path.split(separator: ":").map { "\($0)/ast-grep" }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let found else {
+            XCTFail("ast-grep is missing (the sweep's structural rules for Swift). Run: brew install ast-grep")
+            return nil
+        }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["ast-grep"] + arguments
+        process.executableURL = URL(fileURLWithPath: found)
+        process.arguments = arguments
         process.currentDirectoryURL = Self.packageRoot
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -37,11 +44,6 @@ final class OptimizerShapeSweepTests: XCTestCase {
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        // env exits 127 when it can't find the command.
-        if process.terminationStatus == 127 {
-            XCTFail("ast-grep is missing (the sweep's structural rules for Swift). Run: brew install ast-grep")
-            return nil
-        }
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }
