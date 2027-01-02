@@ -1,0 +1,518 @@
+#!/usr/bin/env bash
+# A project's whole check in two stages, the same in every project (README.md,
+# "Builds, then tests on a clock"): every build side by side, then every test
+# side by side under bin/test-limit, and the one printer of the "full check:"
+# lines. It needs bin/test-limit and scripts/side-by-side.sh, and nothing else of
+# ReleaseKit's.
+#
+#   two-stage [--limit S] [--with "PROGRAM ARG"] [--counted "NAME..."]
+#             [--passed "PROGRAM ARG..."] [--not-run "NAME|WHY"]...
+#             --builds "NAME..." --tests "NAME..."
+#
+# Each NAME is a job, run as `make NAME`, or with --with as `PROGRAM ARG NAME`,
+# with this run's id in RK_CHECK_RUN: a build marks what it makes with it, so a
+# test can refuse what another run built. Builds run at once: those that write in
+# one folder must take turns, as the kit's do by rk_lock, or be one job, or wait
+# for each other their own way.
+# The tests have 300 seconds, and --limit only lowers that.
+# --counted names the programs whose tests must show up: by a line of a test
+# job's output that holds nothing else, "NAME: N passed, M failed", or for a
+# NAME that is a test job, by its result files. One with neither, with 0 passed,
+# or with a failure its job passed over fails the run.
+# --not-run names what was left out and why, and makes a pass PASSED IN PART.
+# --passed is run once the tests are over, before the lines are printed, as
+# `PROGRAM ARG... FILE`, FILE naming each job that passed, a line each: one whose
+# every test passed by the runner's own answer, and no test job at all where a
+# program of --counted showed none. Never after a stop, at the limit or by a signal.
+# Each line it prints is one of the lines below, and the run fails when it does.
+# A build may name more tests, a line each in the file RK_MORE_TESTS names: those
+# not named here already run with the rest.
+#
+# A test job says what each of its tests took in one of these, beside its log;
+# the first it has anything in counts, and with none the job is one test:
+#
+#   NAME.tests   the file $RK_TESTS_FILE names: a line an event, tabs between,
+#                RESULT SECONDS NAME.
+#                  started                  SECONDS is when, since 1970
+#                  passed, failed, skipped  SECONDS is how long it took
+#                A test's started line comes before its result, under the same
+#                NAME, so one still running can be named; one that gets no
+#                result, the run not stopped, is a failed test. Append whole
+#                lines: several processes may share the file.
+#   NAME.junit/  the folder $RK_JUNIT_DIR names, which the job makes: JUnit XML,
+#                in it or in a folder each inside it
+#   NAME.log     XCTest's own lines. A start has no time there, so one still
+#                running is given what its job ran less its finished tests
+#
+# Exit 0 PASSED or PASSED IN PART; 1 FAILED or STOPPED, its logs kept; 2 it
+# couldn't run. An interrupt (INT, TERM or HUP) stops every job and ends it by
+# that signal, with no ending line.
+set -euo pipefail
+
+rk2_self="${BASH_SOURCE[0]}"
+rk2_kit="$(cd "$(dirname "$rk2_self")/.." && pwd)"
+# shellcheck source=SCRIPTDIR/../scripts/side-by-side.sh
+. "$rk2_kit/scripts/side-by-side.sh"
+
+rk2_with=(make --no-print-directory)
+rk2_logs=""
+rk_job() { RK_TESTS_FILE="$rk2_logs/$1.tests" RK_JUNIT_DIR="$rk2_logs/$1.junit" "${rk2_with[@]}" "$1"; }
+# Usage: rk2_in NAME WORD...: NAME is one of the words.
+rk2_in() {
+  local rk2_one="$1" rk2_word
+  shift
+  for rk2_word in "$@"; do [ "$rk2_word" != "$rk2_one" ] || return 0; done
+  return 1
+}
+
+# Usage: rk2_read LOGS NAME BEGAN STOP: what job NAME's tests came to, a line
+# each, tabs between: T SECONDS NAME (finished), F NAME (failed), S NAME
+# (skipped), R SECONDS NAME (running at STOP), and for a job that said what its
+# tests were, C PASSED JOB. BEGAN is when the tests began; STOP when the run was
+# stopped, or empty when it wasn't.
+rk2_read() {
+  local rk2_job="$1/$2" rk2_status="" rk2_took="" rk2_format=tests rk2_files rk2_file
+  [ ! -f "$rk2_job.status" ] || read -r rk2_status rk2_took <"$rk2_job.status" || true
+  rk2_files=("$rk2_job.tests")
+  if [ ! -s "$rk2_job.tests" ]; then
+    rk2_format=junit rk2_files=()
+    for rk2_file in "$rk2_job".junit/*.xml "$rk2_job".junit/*/*.xml; do
+      [ ! -f "$rk2_file" ] || rk2_files+=("$rk2_file")
+    done
+    if [ "${#rk2_files[@]}" = 0 ]; then
+      rk2_format=xctest rk2_files=("$rk2_job.log")
+      [ -f "$rk2_job.log" ] || rk2_files=(/dev/null)
+    fi
+  fi
+  RK2_HERE="$PWD/" RK2_REAL="$(pwd -P)/" LC_ALL=C awk -v format="$rk2_format" -v job="$2" \
+    -v status="$rk2_status" -v took="$rk2_took" -v began="$3" -v stop="$4" '
+    function result(word, seconds, name) {
+      any = 1
+      if (word == "skipped" || word == "pending") { print "S\t" name; return }
+      spent += seconds
+      printf "T\t%.3f\t%s\n", seconds, name
+      if (word == "passed") passed++
+      else { failed = 1; print "F\t" name }
+    }
+    function started(name, at) {
+      any = 1
+      if (!(name in open)) order[++names] = name
+      open[name]++
+      since[name] = at
+    }
+    function ended(word, seconds, name) {
+      if (open[name] > 0) open[name]--
+      result(word, seconds, name)
+    }
+    function running(seconds, name) {
+      ran = 1
+      printf "R\t%.1f\t%s\n", (seconds > 0 ? seconds : 0), name
+    }
+    function attribute(tag, key) {
+      if (!match(tag, "[ \t\r\n]" key "=\"[^\"]*\"")) return ""
+      tag = substr(tag, RSTART + length(key) + 3, RLENGTH - length(key) - 4)
+      gsub(/&quot;/, "\"", tag)
+      gsub(/&#39;|&apos;/, "\047", tag)
+      gsub(/&lt;/, "<", tag)
+      gsub(/&gt;/, ">", tag)
+      gsub(/&#9;|&#10;|&#13;|[\t\r\n]/, " ", tag)
+      gsub(/&amp;/, "\\&", tag)
+      return tag
+    }
+    function testcase(tag,   file, line, name, class) {
+      file = attribute(tag, "file")
+      line = attribute(tag, "line")
+      name = attribute(tag, "name")
+      class = attribute(tag, "classname")
+      if (index(file, ENVIRON["RK2_REAL"]) == 1) file = substr(file, length(ENVIRON["RK2_REAL"]) + 1)
+      else if (index(file, ENVIRON["RK2_HERE"]) == 1) file = substr(file, length(ENVIRON["RK2_HERE"]) + 1)
+      if (file != "" && line != "") case_name = file ":" line " " name
+      else {
+        sub(/\(\)$/, "", name)
+        case_name = class == "" ? name : class "." name
+      }
+      case_time = attribute(tag, "time")
+      gsub(/,/, "", case_time)
+      case_word = "passed"
+      in_case = 1
+    }
+    function close_case() {
+      if (in_case) result(case_word, case_time + 0, case_name)
+      in_case = 0
+    }
+    # A record for each tag, so one is read however the report breaks its lines.
+    BEGIN { if (format == "junit") RS = "<" }
+    format == "tests" {
+      if (split($0, field, "\t") < 3) next
+      name = substr($0, length(field[1]) + length(field[2]) + 3)
+      gsub(/\t/, " ", name)
+      if (field[1] == "started") started(name, field[2] + 0)
+      else ended(field[1], field[2] + 0, name)
+    }
+    format == "junit" {
+      if (cdata || index($0, "![CDATA[") == 1) { cdata = !index($0, "]]>"); next }
+      if ($0 ~ /^testcase[ \t\r\n]/) {
+        match($0, /^testcase([ \t\r\n]+[^ \t\r\n=\/>]+="[^"]*")*[ \t\r\n]*\/?>/)
+        tag = substr($0, 1, RLENGTH)
+        testcase(tag)
+        if (tag ~ /\/>$/) close_case()
+      } else if ($0 ~ /^(failure|error)[ \t\r\n\/>]/) case_word = "failed"
+      else if ($0 ~ /^skipped[ \t\r\n\/>]/) case_word = "skipped"
+      else if ($0 ~ /^\/testcase[ \t\r\n]*>/) close_case()
+    }
+    format == "xctest" {
+      if (!(at = index($0, "Test Case \047-["))) next
+      line = substr($0, at + 13)
+      if (!(at = index(line, "]\047 "))) next
+      split(substr(line, 1, at - 1), part, " ")
+      sub(/^.*\./, "", part[1])
+      name = part[1] "." part[2]
+      line = substr(line, at + 3)
+      if (line ~ /^started/) started(name, "")
+      else if (line ~ /^(passed|failed|skipped) \([0-9.]+ seconds\)/) {
+        split(line, part, /[ (]+/)
+        ended(part[1], part[2] + 0, name)
+      }
+    }
+    END {
+      cut = (status == "" && stop != "")
+      for (i = 1; i <= names; i++) {
+        name = order[i]
+        for (; open[name] > 0; open[name]--) {
+          if (cut) running(since[name] == "" ? stop - began - spent : stop - since[name], name)
+          else { failed = 1; print "F\t" name }
+        }
+      }
+      if (any) print "C\t" passed + 0 "\t" job
+      if (!any && status != "") result(status == 0 ? "passed" : "failed", took, job)
+      else if (cut) { if (!ran) running(stop - began, job) }
+      else if (!failed && status != "0") print "F\t" job
+    }
+  ' "${rk2_files[@]}"
+}
+
+# Usage: rk2_must_show LOGS RESULTS "NAME..." JOB...: adds to RESULTS a failed
+# test for each NAME of --counted whose tests the test jobs JOB... didn't show,
+# and says why. Sets rk2_unshown to whether there was one, or it can't be told.
+rk2_must_show() {
+  local rk2_in="$1" rk2_out="$2" rk2_names="$3" rk2_job rk2_read_too=() rk2_more
+  shift 3
+  for rk2_job in "$@"; do
+    [ ! -f "$rk2_in/$rk2_job.log" ] || rk2_read_too+=("$rk2_in/$rk2_job.log")
+  done
+  rk2_more="$(RK2_LOGS="$rk2_in" RK2_RESULTS="$rk2_out" RK2_NAMES="$rk2_names" LC_ALL=C awk '
+    BEGIN { names = split(ENVIRON["RK2_NAMES"], name, " ") }
+    FILENAME == ENVIRON["RK2_RESULTS"] {
+      split($0, field, "\t")
+      if (field[1] == "C") passed[field[3]] = field[2]
+      else if (field[1] == "F") failed[field[2]] = 1
+      next
+    }
+    FNR == 1 {
+      job = substr(FILENAME, length(ENVIRON["RK2_LOGS"]) + 2)
+      sub(/\.log$/, "", job)
+      status = ""
+      file = ENVIRON["RK2_LOGS"] "/" job ".status"
+      getline status <file
+      close(file)
+      split(status, ended, " ")
+    }
+    {
+      for (i = 1; i <= names; i++) {
+        if (index($0, name[i] ": ") != 1) continue
+        said = substr($0, length(name[i]) + 3)
+        if (said !~ /^[0-9]+ passed, [0-9]+ failed$/) continue
+        split(said, count, " ")
+        shown[name[i]] = 1
+        if (count[1] + 0 == 0) empty[name[i]] = job
+        if (count[3] + 0 > 0 && ended[1] == "0") hidden[name[i]] = job
+      }
+    }
+    END {
+      for (i = 1; i <= names; i++) {
+        one = name[i]
+        why = ""
+        if (one in empty) why = "a line of it in " empty[one] " says 0 passed"
+        else if (one in hidden) why = "it says it failed, and its job " hidden[one] " passed"
+        else if (!(one in shown)) {
+          if (!(one in passed)) why = "no line \"" one ": N passed, M failed\" and no result file"
+          else if (passed[one] + 0 == 0) why = "no test passed in its result files"
+        }
+        if (why == "") continue
+        print "two-stage: " one " must show a test that passed: " why >"/dev/stderr"
+        if (one in failed) print "U"
+        else { failed[one] = 1; print "F\t" one }
+      }
+      print "all read"
+    }
+  ' "$rk2_out" ${rk2_read_too[@]+"${rk2_read_too[@]}"})"
+  rk2_unshown=false
+  if [ "$rk2_more" != "all read" ]; then
+    rk2_unshown=true
+    case "$rk2_more" in
+      *$'\n'"all read") printf '%s\n' "${rk2_more%$'\n'"all read"}" >>"$rk2_out" ;;
+      *)
+        echo "two-stage: whether $rk2_names showed their tests couldn't be read, so each counts as failed" >&2
+        for rk2_job in $rk2_names; do printf 'F\t%s\n' "$rk2_job"; done >>"$rk2_out" ;;
+    esac
+  fi
+}
+
+# Usage: rk2_summary RESULTS: the lines for the tests, from rk2_read's.
+rk2_summary() {
+  LC_ALL=C awk -F'\t' '
+    function longest(seconds, names, count, most, what,   used, n, i, best) {
+      for (n = 0; n < most && n < count; n++) {
+        best = 0
+        for (i = 1; i <= count; i++) if (!(i in used) && (!best || seconds[i] + 0 > seconds[best] + 0)) best = i
+        used[best] = 1
+        printf "full check: %s %.1f s, %s\n", what, seconds[best], names[best]
+      }
+    }
+    $1 == "T" { sum += $2; took[++tests] = $2; test[tests] = $3 }
+    $1 == "R" { has[++running] = $2; still[running] = $3 }
+    $1 == "F" { failed[++failures] = $2 }
+    $1 == "S" { skipped[++skips] = $2 }
+    END {
+      printf "full check: all tests added up %.0f s, %d tests\n", sum, tests
+      if (!tests) print "full check: slowest test none"
+      longest(took, test, tests, 10, "slowest test")
+      longest(has, still, running, running, "still running")
+      for (i = 1; i <= failures; i++) print "full check: failed test " failed[i]
+      for (i = 1; i <= skips; i++) print "full check: skipped test " skipped[i]
+    }
+  ' "$1"
+}
+
+# A spec sources this file for what is above.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
+# The tests' side of the run, as test-limit runs it: the jobs, side by side.
+# Usage: two-stage --jobs LOGS COUNT RUNNER... NAME..., COUNT the words of RUNNER.
+if [ "${1:-}" = --jobs ]; then
+  rk2_logs="$2"
+  rk2_count="$3"
+  shift 3
+  rk2_with=("${@:1:$rk2_count}")
+  shift "$rk2_count"
+  set +e
+  rk_side_by_side "$rk2_logs" "$@"
+  rk2_status=$?
+  set -e
+  # Reached only once the runner has answered for every job, never in a stop: a job
+  # that ends with 0 as it is told to stop has a status of 0 beside its log too.
+  if [ "$rk2_status" -le 1 ]; then
+    for rk2_word in "$@"; do
+      rk2_in "$rk2_word" ${RK_FAILED[@]+"${RK_FAILED[@]}"} ${RK_STOPPED[@]+"${RK_STOPPED[@]}"} || echo "$rk2_word"
+    done >"$rk2_logs/answered"
+  fi
+  exit "$rk2_status"
+fi
+
+rk2_usage() {
+  echo 'usage: two-stage [--limit S] [--with "PROGRAM ARG"] [--counted "NAME..."] [--passed "PROGRAM ARG..."] [--not-run "NAME|WHY"]... --builds "NAME..." --tests "NAME..."' >&2
+  exit 2
+}
+rk2_refuse() {
+  echo "two-stage: $1" >&2
+  exit 2
+}
+
+rk2_limit=300
+rk2_builds=() rk2_tests=() rk2_counted=() rk2_left=() rk2_tell=()
+rk2_asked_for=""
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || rk2_usage
+  rk2_words=()
+  IFS=$' \t\n' read -r -d '' -a rk2_words <<<"$2" || true
+  case "$1" in
+    --limit)
+      case "$2" in
+        '' | *[!0-9]* | 0*) rk2_refuse "a limit is a whole number of seconds above 0, not \"$2\"" ;;
+      esac
+      [ "$2" -le 300 ] || rk2_refuse "--limit is 300 s at most, not $2"
+      rk2_limit="$2" ;;
+    --with) rk2_with=(${rk2_words[@]+"${rk2_words[@]}"}) ;;
+    --counted) rk2_counted+=(${rk2_words[@]+"${rk2_words[@]}"}) ;;
+    --passed) rk2_tell=(${rk2_words[@]+"${rk2_words[@]}"}) ;;
+    --not-run)
+      case "$2" in
+        *$'\n'*) rk2_usage ;;
+        ?*'|'?*) rk2_left+=("$2") ;;
+        *) rk2_refuse "--not-run takes a name and why, as \"NAME|WHY\", not \"$2\"" ;;
+      esac ;;
+    --builds) rk2_builds=(${rk2_words[@]+"${rk2_words[@]}"}) rk2_asked_for+=b ;;
+    --tests) rk2_tests=(${rk2_words[@]+"${rk2_words[@]}"}) rk2_asked_for+=t ;;
+    *) rk2_usage ;;
+  esac
+  shift 2
+done
+[[ $rk2_asked_for == *b* && $rk2_asked_for == *t* ]] || rk2_usage
+# Usage: rk2_names_job WORD: refuses one that can't.
+rk2_names_job() { case "$1" in '' | */* | . | .. | -* | *=* | *[[:space:]]*) rk2_refuse "\"$1\" can't name a job" ;; esac; }
+rk2_seen=" "
+for rk2_word in ${rk2_builds[@]+"${rk2_builds[@]}"} ${rk2_tests[@]+"${rk2_tests[@]}"}; do
+  rk2_names_job "$rk2_word"
+  case "$rk2_seen" in
+    *" $rk2_word "*) rk2_refuse "$rk2_word is named twice; each job runs once" ;;
+  esac
+  rk2_seen+="$rk2_word "
+done
+# Whatever --not-run holds: a project that names neither has no check.
+[ "$rk2_seen" != " " ] || rk2_refuse "nothing to run: name a build or a test"
+[ "${#rk2_with[@]}" -gt 0 ] || rk2_usage
+command -v "${rk2_with[0]}" >/dev/null 2>&1 \
+  || rk2_refuse "\"${rk2_with[*]}\" can't run a job: ${rk2_with[0]} isn't a command here"
+[ -f "$rk2_kit/bin/test-limit" ] || rk2_refuse "$rk2_kit/bin/test-limit isn't there, so no test can be run"
+
+# -i or -k on the make that ran this would reach each job's make, and pass a
+# failing test.
+unset MAKEFLAGS MFLAGS
+# New for each run, so no earlier run's results are ever read.
+rk2_logs="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-two-stage.XXXXXX")"
+export RK_CHECK_RUN="${rk2_logs##*/}"
+rk2_results="$rk2_logs/results"
+: >"$rk2_results"
+rk2_sysctl="$(command -v sysctl || echo /usr/sbin/sysctl)"
+# Usage: rk2_load VAR: VAR set to the 1-minute load, rounded.
+rk2_load() {
+  local rk2_one=""
+  read -r _ rk2_one _ <<<"$("$rk2_sysctl" -n vm.loadavg 2>/dev/null)" || true
+  [ -n "$rk2_one" ] && LC_ALL=C printf -v "$1" '%.0f' "$rk2_one" 2>/dev/null || printf -v "$1" '?'
+}
+
+# A signal during the tests goes on to test-limit, which ends the run by it.
+rk2_asked() {
+  rk2_sent="$1"
+  [ -z "$rk2_pid" ] || kill -s "$1" "$rk2_pid" 2>/dev/null || true
+}
+
+rk2_bad=false rk2_over=false rk2_killed=false rk2_sent=""
+rk2_compile=0 rk2_took=0 rk2_failed_builds=() rk2_tests_passed=()
+# rk2_load sets the loads.
+rk2_load_began="" rk2_load_tested=""
+rk2_load rk2_load_began
+if [ "${#rk2_builds[@]}" -gt 0 ]; then
+  echo "==> Building, side by side: ${rk2_builds[*]}"
+  rk2_began="$(date +%s)"
+  export RK_MORE_TESTS="$rk2_logs/more-tests"
+  set +e
+  rk_side_by_side "$rk2_logs" "${rk2_builds[@]}"
+  rk2_status=$?
+  set -e
+  unset RK_MORE_TESTS
+  [ "$rk2_status" -le 1 ] || exit "$rk2_status"
+  rk2_compile=$(($(date +%s) - rk2_began))
+  [ "$rk2_status" = 0 ] || rk2_failed_builds=("${RK_FAILED[@]}") rk2_bad=true
+  if [ "$rk2_status" = 0 ] && [ -f "$rk2_logs/more-tests" ]; then
+    while IFS= read -r rk2_word || [ -n "$rk2_word" ]; do
+      rk2_names_job "$rk2_word"
+      rk2_in "$rk2_word" "${rk2_builds[@]}" ${rk2_tests[@]+"${rk2_tests[@]}"} || rk2_tests+=("$rk2_word")
+    done <"$rk2_logs/more-tests"
+  fi
+fi
+
+if [ "${#rk2_failed_builds[@]}" = 0 ] && [ "${#rk2_tests[@]}" -gt 0 ]; then
+  echo "==> Testing, side by side: ${rk2_tests[*]}"
+  # For the tests alone: a file bash loads at every start can put real programs
+  # ahead of a test's stand-ins.
+  unset BASH_ENV
+  rk2_running="$rk2_logs/tests.running" rk2_stop="" rk2_pid=""
+  rk2_began="$(date +%s)"
+  trap 'rk2_asked INT' INT
+  trap 'rk2_asked TERM' TERM
+  trap 'rk2_asked HUP' HUP
+  # Job control for this fork alone: without it a background job starts deaf to
+  # INT, test-limit and every test with it.
+  set -m
+  "$BASH" "$rk2_kit/bin/test-limit" --limit "$rk2_limit" --running "$rk2_running" -- \
+    "$BASH" "$rk2_self" --jobs "$rk2_logs" "${#rk2_with[@]}" "${rk2_with[@]}" "${rk2_tests[@]}" </dev/null &
+  rk2_pid=$!
+  set +m
+  [ -z "$rk2_sent" ] || kill -s "$rk2_sent" "$rk2_pid" 2>/dev/null || true
+  while :; do
+    wait "$rk2_pid" && rk2_status=0 || rk2_status=$?
+    kill -0 "$rk2_pid" 2>/dev/null || break
+  done
+  trap - INT TERM HUP
+  rk2_took=$(($(date +%s) - rk2_began))
+  rk2_load rk2_load_tested
+  # --running is written as the run is stopped, before test-limit cleans up.
+  if [ -n "$rk2_sent" ]; then
+    rk2_stop=$((rk2_began + rk2_took))
+    [ ! -f "$rk2_running" ] || rk2_stop="$(date -r "$rk2_running" +%s)"
+  # A command can exit 124 of its own: with that file, it is the limit.
+  elif [ "$rk2_status" = 124 ] && [ -f "$rk2_running" ]; then
+    rk2_over=true
+    rk2_took=$rk2_limit
+    # test-limit's clock starts after this one, by as long as it takes to.
+    rk2_stop="$(date -r "$rk2_running" +%s)"
+    rk2_began=$((rk2_stop - rk2_limit))
+  fi
+  [ "$rk2_status" = 0 ] || rk2_bad=true
+  [ "$rk2_status" -le 128 ] || rk2_killed=true
+  rk2_answered=()
+  if [ -f "$rk2_logs/answered" ]; then
+    while IFS= read -r rk2_word; do rk2_answered+=("$rk2_word"); done <"$rk2_logs/answered"
+  fi
+  for rk2_word in "${rk2_tests[@]}"; do
+    rk2_said="$(rk2_read "$rk2_logs" "$rk2_word" "$rk2_began" "$rk2_stop")"
+    # It always says something of a job. MEASURED (/bin/bash 3.2): a bash with no pipe to
+    # open for a $(…) gives nothing and goes on, which would hide a failed test.
+    if [ -z "$rk2_said" ]; then
+      echo "two-stage: what $rk2_word's tests came to couldn't be read, so it counts as failed" >&2
+      rk2_said="F"$'\t'"$rk2_word"
+    fi
+    printf '%s\n' "$rk2_said" >>"$rk2_results"
+    case $'\n'"$rk2_said" in
+      *$'\n'[FS]$'\t'*) ;;
+      *) ! rk2_in "$rk2_word" ${rk2_answered[@]+"${rk2_answered[@]}"} || rk2_tests_passed+=("$rk2_word") ;;
+    esac
+  done
+fi
+[ -n "$rk2_load_tested" ] || rk2_load rk2_load_tested
+
+# A run cut short never got to show them, and fails as it is.
+if [ "${#rk2_failed_builds[@]}" = 0 ] && [ "${#rk2_counted[@]}" -gt 0 ] \
+  && ! $rk2_over && ! $rk2_killed && [ -z "$rk2_sent" ]; then
+  rk2_must_show "$rk2_logs" "$rk2_results" "${rk2_counted[*]}" ${rk2_tests[@]+"${rk2_tests[@]}"}
+  # Which job should have shown it can't be told.
+  ! $rk2_unshown || rk2_tests_passed=()
+fi
+
+while IFS=$'\t' read -r rk2_word _; do
+  case "$rk2_word" in F | S) rk2_bad=true ;; esac
+done <"$rk2_results"
+rk2_ending="PASSED"
+[ "${#rk2_left[@]}" = 0 ] || rk2_ending="PASSED IN PART"
+! $rk2_bad || rk2_ending="FAILED"
+! $rk2_over || rk2_ending="STOPPED at the limit: make the slowest tests faster, don't just run it again"
+# Nothing is told after a stop at the limit, not even of a job that had finished:
+# run twice, each run would vouch for a half, and the whole be over its 300 s.
+rk2_told=() rk2_untold=false
+if [ "${#rk2_tell[@]}" -gt 0 ] && [ "${#rk2_failed_builds[@]}" = 0 ] && ! $rk2_over && ! $rk2_killed && [ -z "$rk2_sent" ]; then
+  for rk2_word in ${rk2_builds[@]+"${rk2_builds[@]}"} ${rk2_tests_passed[@]+"${rk2_tests_passed[@]}"}; do echo "$rk2_word"; done >"$rk2_logs/passed"
+  "${rk2_tell[@]}" "$rk2_logs/passed" </dev/null >"$rk2_logs/told" || rk2_untold=true
+  while IFS= read -r rk2_word; do rk2_told+=("$rk2_word"); done <"$rk2_logs/told"
+  if $rk2_untold; then
+    rk2_ending="FAILED"
+    [ "${#rk2_told[@]}" -gt 0 ] || rk2_told=("nothing was done with the jobs that passed: ${rk2_tell[0]} failed")
+  fi
+fi
+[[ $rk2_ending == PASSED* && -z $rk2_sent ]] || echo "==> Logs kept: $rk2_logs"
+
+echo "full check: compile time $rk2_compile s, ${#rk2_builds[@]} builds"
+echo "full check: running time $rk2_took s, limit $rk2_limit s, load $rk2_load_began to $rk2_load_tested"
+rk2_summary "$rk2_results"
+for rk2_word in ${rk2_failed_builds[@]+"${rk2_failed_builds[@]}"}; do echo "full check: failed build $rk2_word"; done
+for rk2_word in ${rk2_left[@]+"${rk2_left[@]}"}; do echo "full check: not run ${rk2_word%%|*}, ${rk2_word#*|}"; done
+for rk2_word in ${rk2_told[@]+"${rk2_told[@]}"}; do echo "full check: $rk2_word"; done
+
+if [ -n "$rk2_sent" ]; then
+  trap - "$rk2_sent"
+  kill -s "$rk2_sent" "$$"
+  exit 1
+fi
+echo "full check: $rk2_ending"
+[[ $rk2_ending == PASSED* ]] || exit 1
+rm -rf "${rk2_logs:?}"
