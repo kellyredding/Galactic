@@ -3,8 +3,8 @@ import XCTest
 
 /// What a terminal's child started dies with it.
 ///
-/// Each case spawns `/bin/dash` leading a group of its own, as forkpty makes a
-/// terminal's child, with a `sleep` under it standing in for a process the
+/// A leader here is `/bin/dash` leading a group of its own, as forkpty makes a
+/// terminal's child, with a subshell under it standing in for a process the
 /// child started in that group.
 final class ProcessTreeSignalTests: XCTestCase {
 
@@ -48,7 +48,7 @@ final class ProcessTreeSignalTests: XCTestCase {
     }
 
     func testAChildInTheHostsGroupIsNotSignalledAsAGroup() throws {
-        let pid = try spawn(script: "sleep 30", ownGroup: false)
+        let pid = try spawn(["/bin/sleep", "30"], ownGroup: false)
         XCTAssertNil(ProcessTreeSignal.group(of: pid))
     }
 
@@ -97,8 +97,7 @@ final class ProcessTreeSignalTests: XCTestCase {
     // MARK: - Helpers
 
     /// `ignoring` names signals the leader ignores, which its child inherits.
-    /// Each writes to the file it is given when sent SIGINFO, as `sleep` does
-    /// by itself.
+    /// Each writes to the file it is given when sent SIGINFO.
     private func spawnLeader(
         ignoring signals: String? = nil,
         leaderAnswersIn leaderAnswers: URL? = nil,
@@ -108,11 +107,19 @@ final class ProcessTreeSignalTests: XCTestCase {
 
         let trap = signals.map { "trap '' \($0); " } ?? ""
         let answer = leaderAnswers.map { "trap 'echo > \"\($0.path)\"' INFO; " } ?? ""
-        let output = childAnswers.map { " > '\($0.path)' 2>&1" } ?? ""
+        // A trapped signal cuts `read` short; the end of the pipe ends the loop.
+        let waiting = childAnswers.map {
+            "( trap 'echo > \"\($0.path)\"; asked=1' INFO; "
+                + "while asked=; read line <&3; [ \"$asked\" ]; do :; done )"
+        } ?? "( read line <&3 )"
         let leader = try spawn(
-            script: "\(trap)\(answer)sleep \(ChildWait.childLife)\(output) & echo $! > '\(pidFile.path)'; "
-                + "while kill -0 $! 2>/dev/null; do wait; done",
-            ownGroup: true
+            [
+                "/bin/dash", "-c",
+                "\(trap)\(answer)\(waiting) & echo $! > '\(pidFile.path)'; "
+                    + "while kill -0 $! 2>/dev/null; do wait; done",
+            ],
+            ownGroup: true,
+            input: try silentPipe()
         )
 
         var child: pid_t?
@@ -130,7 +137,20 @@ final class ProcessTreeSignalTests: XCTestCase {
         return (leader, child)
     }
 
-    private func spawn(script: String, ownGroup: Bool) throws -> pid_t {
+    /// Nothing is ever written to it, and only this process holds the other end,
+    /// so a child reading it waits until the case or the test run ends.
+    private func silentPipe() throws -> Int32 {
+        var ends: [Int32] = [0, 0]
+        guard pipe(&ends) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        _ = fcntl(ends[1], F_SETFD, FD_CLOEXEC)
+        addTeardownBlock { [ends] in ends.forEach { close($0) } }
+        return ends[0]
+    }
+
+    /// `input` becomes the child's descriptor 3.
+    private func spawn(_ args: [String], ownGroup: Bool, input: Int32? = nil) throws -> pid_t {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
@@ -139,12 +159,18 @@ final class ProcessTreeSignalTests: XCTestCase {
             posix_spawnattr_setpgroup(&attr, 0)
         }
 
-        let args = ["/bin/dash", "-c", script]
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        if let input {
+            posix_spawn_file_actions_adddup2(&actions, input, 3)
+        }
+
         var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
 
         var pid: pid_t = 0
-        let result = posix_spawn(&pid, "/bin/dash", nil, &attr, &argv, environ)
+        let result = posix_spawn(&pid, args[0], &actions, &attr, &argv, environ)
         guard result == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(result))
         }
