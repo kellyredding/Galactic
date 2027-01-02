@@ -59,6 +59,69 @@ final class CleanEnvTests: XCTestCase {
         )
     }
 
+    func testTheCheckRefusesAWordItDoesNotKnow() throws {
+        let run = try runCheckAlone(["--limit", "5"])
+
+        XCTAssertEqual(run.status, 2)
+        XCTAssertEqual(run.errors, "usage: bin/check, with nothing after it\n")
+        XCTAssertEqual(run.output, "")
+    }
+
+    func testTheCheckGivenNoWordsRunsBothStagesAndCountsTheTests() throws {
+        let run = try runCheckAlone([])
+
+        XCTAssertEqual(run.status, 0)
+        XCTAssertEqual(
+            run.output,
+            "--with bin/check --job --counted tests --builds build --tests tests\n",
+            "without --counted, a run of no tests passes"
+        )
+    }
+
+    /// Runs a copy of `bin/check` where `two-stage` is `echo`, so nothing here can
+    /// start the real check from inside it.
+    private func runCheckAlone(
+        _ words: [String]
+    ) throws -> (status: Int32, output: String, errors: String) {
+        let files = FileManager.default
+        let root = files.temporaryDirectory
+            .appendingPathComponent("galactic-check-\(UUID().uuidString)")
+        let bin = root.appendingPathComponent("bin")
+        let kit = root.appendingPathComponent("vendor/ReleaseKit/bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: kit, withIntermediateDirectories: true)
+
+        let check = bin.appendingPathComponent("check")
+        try files.copyItem(
+            at: script.deletingLastPathComponent().appendingPathComponent("check"),
+            to: check
+        )
+        try files.createSymbolicLink(
+            at: kit.appendingPathComponent("two-stage"),
+            withDestinationURL: URL(fileURLWithPath: "/bin/echo")
+        )
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [check.path] + words
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let said = output.fileHandleForReading.readDataToEndOfFile()
+        let complained = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        return (
+            process.terminationStatus,
+            String(decoding: said, as: UTF8.self),
+            String(decoding: complained, as: UTF8.self)
+        )
+    }
+
     /// `bin/check` without its comments.
     private func checkCode() throws -> String {
         let check = script.deletingLastPathComponent().appendingPathComponent("check")
