@@ -24,11 +24,12 @@ final class TerminalCurrentDirectoryTests: XCTestCase {
         SwiftTermBackend(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
     }
 
-    /// Starts in `/`, so arriving at `folder` is the child's own `cd`.
+    /// Starts in `/`, so arriving at `folder` is the child's own `cd`. It then
+    /// waits on the terminal, where nothing is typed.
     private func start(_ backend: SwiftTermBackend) {
         backend.startProcess(
             executable: "/bin/dash",
-            args: ["-c", "cd \"$1\" && exec sleep \(ChildWait.childLife)", "dash", folder.path],
+            args: ["-c", "cd \"$1\" && read line", "dash", folder.path],
             environment: [],
             execName: "dash",
             currentDirectory: "/"
@@ -50,19 +51,11 @@ final class TerminalCurrentDirectoryTests: XCTestCase {
         XCTAssertEqual(last, wanted, message, line: line)
     }
 
-    func testFollowsTheChildIntoAFolder() {
+    func testFollowsTheChildIntoAFolderAndAnswersNilOnceItIsDeleted() throws {
         let backend = makeBackend()
         start(backend)
         defer { backend.terminateProcess(signal: SIGKILL) }
-
         assertArrives(in: folder, backend, "the child's new folder was never answered")
-    }
-
-    func testADeletedFolderAnswersNil() throws {
-        let backend = makeBackend()
-        start(backend)
-        defer { backend.terminateProcess(signal: SIGKILL) }
-        assertArrives(in: folder, backend, "precondition: the child is there")
 
         try FileManager.default.removeItem(at: folder)
 
